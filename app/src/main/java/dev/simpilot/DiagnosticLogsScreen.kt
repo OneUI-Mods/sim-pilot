@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDateTime
@@ -115,7 +117,7 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
                 bottom =
                     WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() + 112.dp,
             ),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { DiagnosticLogHeader(onBack) }
         item {
@@ -153,7 +155,8 @@ private fun DiagnosticLogHeader(onBack: () -> Unit) {
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "戻る")
         }
-        Text("診断ログ", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(4.dp))
+        Text("診断ログ", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -169,10 +172,10 @@ private fun DiagnosticLogControls(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "端末内診断",
                     style = MaterialTheme.typography.titleMedium,
@@ -182,30 +185,43 @@ private fun DiagnosticLogControls(
                     snapshot?.let {
                         "${it.fileCount}ファイル · ${formatLogSize(it.totalBytes)} · 最近${it.entries.size}件を表示"
                     } ?: if (loading) "読み込み中…" else "ログ情報を取得できません",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    "セル識別情報は、おおよその場所を推測できる場合があります。共有先に注意してください。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Text(
+                        "セル識別情報から大まかな場所を推測できる場合があります。共有先に注意してください。",
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
                         onClick = onRefresh,
                         enabled = !loading,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         Text(if (loading) "更新中…" else "更新")
                     }
                     Button(
                         onClick = onExport,
                         enabled = snapshot?.fileCount?.let { it > 0 } == true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         Text("ZIPへ保存")
                     }
                 }
-                exportStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                exportStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -233,14 +249,17 @@ private fun DiagnosticLogEntryCard(entry: DiagnosticLogEntry) {
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    entry.level,
-                    color = accent,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                Surface(shape = RoundedCornerShape(8.dp), color = accent.copy(alpha = .14f)) {
+                    Text(
+                        entry.level,
+                        Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
                 Text(
                     entry.timestamp,
@@ -271,6 +290,7 @@ private fun DiagnosticLogEntryCard(entry: DiagnosticLogEntry) {
                     Text(
                         entry.raw,
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

@@ -1306,7 +1306,7 @@ private fun SettingsPageScreen(
                             WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() +
                                 112.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 when (page) {
                     SettingsPage.HOME -> {
@@ -1318,15 +1318,28 @@ private fun SettingsPageScreen(
                             )
                         }
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FollowSwitch(stringResource(R.string.start_on_boot), startOnBoot) {
-                                    startOnBoot = it
-                                    AppPreferences(context).startOnBoot = it
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FollowSwitch(
+                                        stringResource(R.string.start_on_boot),
+                                        startOnBoot,
+                                    ) {
+                                        startOnBoot = it
+                                        AppPreferences(context).startOnBoot = it
+                                    }
+                                    Text(
+                                        stringResource(R.string.start_on_boot_detail),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                                Text(
-                                    stringResource(R.string.start_on_boot_detail),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
                             }
                         }
                         item {
@@ -1720,10 +1733,20 @@ private fun LicenseText(assetPath: String) {
 
 @Composable
 private fun SettingsPageHeader(title: String, onBack: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "設定へ戻る") }
-        Spacer(Modifier.width(6.dp))
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(4.dp))
+        Text(
+            title,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1737,13 +1760,28 @@ private fun SettingsCategory(
     FilledTonalButton(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(18.dp),
+        shape = RoundedCornerShape(22.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
     ) {
-        Icon(icon, null, Modifier.size(26.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = .55f),
+            contentColor = LocalContentColor.current,
+        ) {
+            Icon(icon, null, Modifier.padding(9.dp).size(22.dp))
+        }
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-            Text(title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+        Column(
+            Modifier.weight(1f),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalContentColor.current.copy(alpha = .74f),
+            )
         }
     }
 }
@@ -2100,10 +2138,20 @@ private fun SettingSlider(
     steps: Int,
     onValue: (Float) -> Unit,
 ) {
-    Column {
-        Row {
-            Text(label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
-            Text(valueText, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+    Column(Modifier.padding(horizontal = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                valueText,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+            )
         }
         Slider(
             value = value.coerceIn(range),
