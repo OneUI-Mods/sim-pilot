@@ -1,12 +1,14 @@
 package dev.simpilot
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import androidx.activity.BackEventCompat
@@ -92,6 +94,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,11 +125,7 @@ class MainActivity : ComponentActivity() {
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashStartedAt = SystemClock.elapsedRealtime()
         val splash = installSplashScreen()
-        splash.setKeepOnScreenCondition {
-            SystemClock.elapsedRealtime() - splashStartedAt < 650L
-        }
         super.onCreate(savedInstanceState)
         DiagnosticLog.info(
             this,
@@ -135,13 +134,23 @@ class MainActivity : ComponentActivity() {
             mapOf("userUnlocked" to getSystemService(UserManager::class.java).isUserUnlocked),
         )
         splash.setOnExitAnimationListener { provider ->
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                provider.remove()
+                return@setOnExitAnimationListener
+            }
             provider.view
                 .animate()
                 .alpha(0f)
                 .scaleX(1.06f)
                 .scaleY(1.06f)
                 .setDuration(260L)
-                .withEndAction(provider::remove)
+                .setListener(
+                    object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            provider.remove()
+                        }
+                    },
+                )
                 .start()
         }
         enableEdgeToEdge()
@@ -205,7 +214,7 @@ private fun SimPilotApp(repository: SimRepository) {
     var snapshot by remember { mutableStateOf(AppState.current()) }
     var config by remember { mutableStateOf(AppPreferences(context).load()) }
     var plans by remember { mutableStateOf(AppPreferences(context).loadPlans()) }
-    var appPage by remember { mutableStateOf(AppPage.HOME) }
+    var appPage by rememberSaveable { mutableStateOf(AppPage.HOME) }
     var appBackProgress by remember { mutableStateOf(0f) }
     var appBackDirection by remember { mutableStateOf(1f) }
     var radioRefreshing by remember { mutableStateOf(false) }
@@ -214,6 +223,7 @@ private fun SimPilotApp(repository: SimRepository) {
     val switchAudit = remember { SwitchAudit(context) }
     val scope = rememberCoroutineScope()
 
+    var initialPermissionsRequested by rememberSaveable { mutableStateOf(false) }
     val permissionLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -239,7 +249,10 @@ private fun SimPilotApp(repository: SimRepository) {
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
             }
         }
-        if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+        if (!initialPermissionsRequested && missing.isNotEmpty()) {
+            initialPermissionsRequested = true
+            permissionLauncher.launch(missing.toTypedArray())
+        }
     }
 
     LaunchedEffect(snapshot.shizukuReady, snapshot.shizukuGranted) {
@@ -1264,7 +1277,7 @@ private fun SettingsPageScreen(
     onPlansChange: (List<SimPlanConfig>) -> Unit,
 ) {
     val context = LocalContext.current
-    var page by remember { mutableStateOf(SettingsPage.HOME) }
+    var page by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
     var startOnBoot by remember { mutableStateOf(AppPreferences(context).startOnBoot) }
     var backProgress by remember { mutableStateOf(0f) }
     var backDirection by remember { mutableStateOf(1f) }
