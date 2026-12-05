@@ -463,7 +463,21 @@ private fun SimPilotApp(repository: SimRepository) {
                                 ),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            item { Hero(snapshot, config) }
+                            item {
+                                Hero(
+                                    snapshot,
+                                    config,
+                                    hasPhonePermission = repository.hasPhonePermission(),
+                                    onOpenPermissions = {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
                             if (!snapshot.shizukuGranted) {
                                 item {
                                     ShizukuCard(
@@ -656,7 +670,12 @@ private fun AppNavigationBar(
 }
 
 @Composable
-private fun Hero(snapshot: AppSnapshot, config: MonitorConfig) {
+private fun Hero(
+    snapshot: AppSnapshot,
+    config: MonitorConfig,
+    hasPhonePermission: Boolean,
+    onOpenPermissions: () -> Unit,
+) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
     Card(
@@ -711,8 +730,12 @@ private fun Hero(snapshot: AppSnapshot, config: MonitorConfig) {
                             status,
                             color = Color.White,
                             style = MaterialTheme.typography.titleSmall,
-                            maxLines = 2,
                         )
+                    }
+                }
+                if (!hasPhonePermission) {
+                    TextButton(onClick = onOpenPermissions) {
+                        Text(stringResource(R.string.open_phone_permissions), color = Color.White)
                     }
                 }
             }
