@@ -434,4 +434,131 @@ class AutoSwitchDeciderTest {
         assertTrue(MonitorConfig(wifiRestoreEnabled = true).needsService())
         assertTrue(MonitorConfig(enabled = true).needsService())
     }
+
+    @Test
+    fun moderateIndoorSignalWithFastLatencyDoesNotTriggerDegradedOrSwitch() {
+        // 実機ログ再現: -108〜-113 dBm かつ低遅延(33〜178ms)で不要な一時切替が連発していた事象を防ぐ
+        val incidentConfig = config.copy(latencyThresholdMs = 600, consecutiveFailures = 2)
+        val indoorSample = sample(dbm = -110, level = 2, latency = 42, speed = null)
+        val assessment = AutoSwitchDecider.assess(indoorSample, incidentConfig)
+        assertEquals(QualityVerdict.GOOD, assessment.verdict)
+        assertFalse(assessment.activeDegradation)
+        assertFalse(
+            AutoSwitchDecider.shouldTryQualityRecovery(
+                current = assessment,
+                currentLine = line(dbm = -110, level = 2),
+                candidate = line(dbm = -98, level = 3),
+                config = incidentConfig,
+                consecutiveThresholdReached = true,
+            ),
+        )
+    }
+
+    @Test
+    fun radioOnlyDegradedWithHealthyThroughputDoesNotDisruptConnection() {
+        // 電波表示が -114 dBm でも遅延・速度が健全なら通信遮断を伴う一時切替を行わない
+        val sampleWithHealthySpeed = sample(dbm = -114, level = 1, latency = 50, speed = 8_000)
+        val assessment = AutoSwitchDecider.assess(sampleWithHealthySpeed, config)
+        assertEquals(QualityVerdict.DEGRADED, assessment.verdict)
+        assertFalse(assessment.activeDegradation)
+        assertFalse(
+            AutoSwitchDecider.shouldTryQualityRecovery(
+                current = assessment,
+                currentLine = line(dbm = -114, level = 1),
+                candidate = line(dbm = -95, level = 4),
+                config = config,
+                consecutiveThresholdReached = true,
+            ),
+        )
+    }
+
+    @Test
+    fun activeProbeSuccessOverridesStaleUnvalidatedFlag() {
+        // OSのNET_CAPABILITY_VALIDATED反映が遅れていても実測プローブが成功すれば通信不能扱いしない
+        val sample = sample(dbm = -97, level = 4, validated = false, latency = 65, speed = null)
+        val assessment = AutoSwitchDecider.assess(sample, config)
+        assertEquals(QualityVerdict.GOOD, assessment.verdict)
+        assertFalse(assessment.connectivityFailure)
+    }
+
+    @Test
+    fun unreachableCurrentSimLosesToWorkingCandidate() {
+        // 実機ログ再現(2026-11-12 12:45): -121 dBm で遅延・速度ともに失敗した現在SIMが
+        // 実測できた候補SIM(891ms, 865kbps)にスコアで勝って復帰してしまう不具合を防ぐ
+        val incidentConfig = config.copy(latencyThresholdMs = 600, consecutiveFailures = 2)
+        val deadCurrent =
+            sample(dbm = -121, level = 1, latency = null, speed = null)
+                .copy(latencyProbeFailed = true, speedProbeFailed = true)
+        val workingCandidate = sample(dbm = -108, level = 2, latency = 891, speed = 865)
+        val currentAssessment = AutoSwitchDecider.assess(deadCurrent, incidentConfig)
+        val candidateAssessment = AutoSwitchDecider.assess(workingCandidate, incidentConfig)
+
+        assertTrue(currentAssessment.connectivityFailure)
+        assertTrue(currentAssessment.score >= 85)
+        assertTrue(
+            AutoSwitchDecider.shouldPreferCandidate(
+                currentAssessment,
+                candidateAssessment,
+                deadCurrent,
+                workingCandidate,
+            ),
+        )
+    }
+
+    @Test
+    fun strongerAndFasterLatencyCandidateBeatsUnmeasuredSpeedCurrent() {
+        // 実機ログ再現(2026-10-16 08:30): 現在SIMの速度未測定で片側比較になった場合でも、
+        // 電波と遅延が明確に優位な候補を不当に落とさない
+        val incidentConfig = config.copy(latencyThresholdMs = 600)
+        val currentSample = sample(dbm = -109, level = 2, latency = 362, speed = null)
+        val candidateSample = sample(dbm = -97, level = 4, latency = 194, speed = 1_821)
+        val currentAssessment = AutoSwitchDecider.assess(currentSample, incidentConfig)
+        val candidateAssessment = AutoSwitchDecider.assess(candidateSample, incidentConfig)
+
+        assertTrue(
+            AutoSwitchDecider.shouldPreferCandidate(
+                currentAssessment,
+                candidateAssessment,
+                currentSample,
+                candidateSample,
+            ),
+        )
+    }
+
+    @Test
+    fun disruptiveQuotaTrialRequiresLongerStabilityAndStrongerCandidate() {
+        val current = AutoSwitchDecider.assess(sample(), config)
+        // 非破壊プローブなら15分・-107 dBmで可
+        assertTrue(
+            AutoSwitchDecider.shouldTryQuotaBalance(
+                current = current,
+                candidate = line(dbm = -106),
+                config = config,
+                quotaAdvantage = true,
+                millisSinceSwitch = 15L * 60_000L,
+                disruptiveSwitchRequired = false,
+            ),
+        )
+        // 一時切替が必要なDSDS環境では30分安定＋より強い電波（>-104 dBm）を要求する
+        assertFalse(
+            AutoSwitchDecider.shouldTryQuotaBalance(
+                current = current,
+                candidate = line(dbm = -106),
+                config = config,
+                quotaAdvantage = true,
+                millisSinceSwitch = 20L * 60_000L,
+                disruptiveSwitchRequired = true,
+            ),
+        )
+        assertTrue(
+            AutoSwitchDecider.shouldTryQuotaBalance(
+                current = current,
+                candidate = line(dbm = -98),
+                config = config,
+                quotaAdvantage = true,
+                millisSinceSwitch = 30L * 60_000L,
+                disruptiveSwitchRequired = true,
+            ),
+        )
+    }
 }

@@ -37,9 +37,23 @@ class MonitorTimingTest {
     }
 
     @Test
-    fun qualityRecoveryAllowsSlowCellularRegistrationButQuotaTrialStaysShort() {
-        assertEquals(30_000, MonitorTiming.comparisonSettleTimeoutMs(qualityRecovery = true))
+    fun qualityRecoveryUsesBoundedSettleTimeoutAndQuotaTrialStaysShort() {
+        assertEquals(12_000, MonitorTiming.comparisonSettleTimeoutMs(qualityRecovery = true))
         assertEquals(7_000, MonitorTiming.comparisonSettleTimeoutMs(qualityRecovery = false))
+    }
+
+    @Test
+    fun wifiRestoreOnlyModeUsesCalmPollingInterval() {
+        assertEquals(
+            120_000,
+            MonitorTiming.nextDelayMs(
+                configuredIntervalMs = 15_000,
+                enabled = false,
+                badSamples = 0,
+                requiredBadSamples = 2,
+                wifiRestoreOnly = true,
+            ),
+        )
     }
 
     @Test

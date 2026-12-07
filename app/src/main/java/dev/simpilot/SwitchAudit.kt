@@ -9,11 +9,30 @@ data class PendingSwitch(
     val requestedAt: Long,
 )
 
+/** 既定SIM変更の検出結果を表すイベント。 */
+data class DefaultSimChange(
+    val role: SimRole,
+    val fromSubId: Int?,
+    val toSubId: Int,
+    val actor: String,
+) {
+    /** SIM Pilot以外（ユーザー手動操作やOS側切替）による有効な変更かどうか。 */
+    val isExternalValidSwitch: Boolean
+        get() =
+            !actor.startsWith("app/") &&
+                actor != "baseline" &&
+                fromSubId != null &&
+                fromSubId > 0 &&
+                toSubId > 0 &&
+                fromSubId != toSubId
+}
+
 class SwitchAudit(private val context: Context) {
     private val prefs = AppPreferences(context)
 
-    fun observe(trigger: String, lines: List<SimLine> = emptyList()) =
+    fun observe(trigger: String, lines: List<SimLine> = emptyList()): List<DefaultSimChange> =
         synchronized(lock) {
+            val detected = mutableListOf<DefaultSimChange>()
             SimRole.entries.forEach { role ->
                 val current = currentDefault(role)
                 val previous = prefs.observedDefault(role)
@@ -29,6 +48,7 @@ class SwitchAudit(private val context: Context) {
                     }
                     previous != current -> {
                         val actor = classifyActor(current, pending, System.currentTimeMillis())
+                        detected += DefaultSimChange(role, previous, current, actor)
                         DiagnosticLog.info(
                             context,
                             "default_changed",
@@ -47,6 +67,7 @@ class SwitchAudit(private val context: Context) {
                     prefs.clearPendingSwitch(role)
                 }
             }
+            detected
         }
 
     fun begin(role: SimRole, targetSubId: Int, origin: String, lines: List<SimLine> = emptyList()) {

@@ -14,6 +14,8 @@ data class QualitySample(
     val radioCapacityScore: Int? = null,
     val radioConfidence: Int = 0,
     val radioReasons: List<String> = emptyList(),
+    val latencyProbeFailed: Boolean = false,
+    val speedProbeFailed: Boolean = false,
 )
 
 enum class QualityVerdict {
@@ -28,6 +30,7 @@ data class QualityAssessment(
     val score: Int,
     val reasons: List<String>,
     val connectivityFailure: Boolean = false,
+    val activeDegradation: Boolean = false,
 ) {
     val needsRapidRecheck: Boolean
         get() = verdict == QualityVerdict.BAD || verdict == QualityVerdict.DEGRADED
@@ -35,6 +38,7 @@ data class QualityAssessment(
 
 object AutoSwitchDecider {
     private const val QUOTA_BALANCE_STABILITY_MS = 15L * 60_000L
+    private const val DISRUPTIVE_QUOTA_STABILITY_MS = 30L * 60_000L
 
     fun assess(sample: QualitySample, config: MonitorConfig): QualityAssessment {
         if (sample.serviceStateKnown && !sample.inService) {
@@ -43,14 +47,18 @@ object AutoSwitchDecider {
                 100,
                 listOf("圏外"),
                 connectivityFailure = true,
+                activeDegradation = true,
             )
         }
-        if (!sample.validated) {
+        val activeProbeSucceeded = sample.latencyMs != null || sample.speedKbps != null
+        // OSのVALIDATED反映が遅れていても、実測プローブが成功していれば通信可能とみなす
+        if (!sample.validated && !activeProbeSucceeded) {
             return QualityAssessment(
                 QualityVerdict.BAD,
                 90,
                 listOf("インターネット未検証"),
                 connectivityFailure = true,
+                activeDegradation = true,
             )
         }
 
@@ -74,6 +82,9 @@ object AutoSwitchDecider {
         score += radioStructurePenalty
         if (radioStructurePenalty > 0) reasons += sample.radioReasons.ifEmpty { listOf("無線構成") }
 
+        var activeDegradation = false
+        var connectivityFailure = false
+
         sample.latencyMs?.let { latency ->
             val threshold = config.latencyThresholdMs.coerceAtLeast(100)
             val penalty =
@@ -85,7 +96,10 @@ object AutoSwitchDecider {
                     else -> 0
                 }
             score += penalty
-            if (penalty > 0) reasons += "遅延 ${latency}ms"
+            if (penalty > 0) {
+                reasons += "遅延 ${latency}ms"
+                if (penalty >= 12) activeDegradation = true
+            }
         }
 
         sample.speedKbps?.let { speed ->
@@ -100,18 +114,46 @@ object AutoSwitchDecider {
                     else -> 0
                 }
             score += penalty
-            if (penalty > 0) reasons += "速度 ${speed}kbps"
+            if (penalty > 0) {
+                reasons += "速度 ${speed}kbps"
+                activeDegradation = true
+            }
+        }
+
+        // 実測プローブ自体が失敗した場合、無ペナルティで高評価扱いになる誤判定を防ぐ
+        if (sample.latencyProbeFailed && sample.speedProbeFailed) {
+            score = maxOf(score + 45, 85)
+            connectivityFailure = true
+            activeDegradation = true
+            reasons += "疎通プローブ失敗"
+        } else if (sample.latencyProbeFailed && sample.speedKbps == null) {
+            score += 32
+            activeDegradation = true
+            reasons += "遅延プローブ失敗"
+        } else if (
+            sample.speedProbeFailed &&
+                (sample.latencyMs == null || sample.latencyMs > config.latencyThresholdMs)
+        ) {
+            score += 30
+            activeDegradation = true
+            reasons += "速度プローブ失敗"
         }
 
         val verdict =
             when {
-                score >= 45 -> QualityVerdict.BAD
+                connectivityFailure || score >= 45 -> QualityVerdict.BAD
                 score >= 20 -> QualityVerdict.DEGRADED
                 sample.latencyMs == null && sample.speedKbps == null && score == 0 ->
                     QualityVerdict.INCONCLUSIVE
                 else -> QualityVerdict.GOOD
             }
-        return QualityAssessment(verdict, score.coerceAtMost(100), reasons)
+        return QualityAssessment(
+            verdict = verdict,
+            score = score.coerceAtMost(100),
+            reasons = reasons,
+            connectivityFailure = connectivityFailure,
+            activeDegradation = activeDegradation,
+        )
     }
 
     fun evaluate(sample: QualitySample, config: MonitorConfig): QualityVerdict =
@@ -133,6 +175,15 @@ object AutoSwitchDecider {
     ): Boolean {
         if (candidate.connectivityFailure) return false
         if (current.connectivityFailure) return true
+
+        // 現在SIMの遅延・速度プローブがいずれも未取得/失敗で、候補SIMは実測疎通できた場合は候補を優先する
+        val currentUnreachable = currentSample.latencyMs == null && currentSample.speedKbps == null
+        val candidateReachable =
+            candidateSample.latencyMs != null || candidateSample.speedKbps != null
+        if (currentUnreachable && candidateReachable && current.verdict != QualityVerdict.GOOD) {
+            return true
+        }
+
         if (candidate.score + 12 <= current.score) return true
         if (candidate.verdict == QualityVerdict.BAD) return false
 
@@ -142,6 +193,22 @@ object AutoSwitchDecider {
                     candidateSample.dbm - currentSample.dbm
                 else -> (candidateSample.signalLevel - currentSample.signalLevel) * 6
             }
+        val latencyClearlyBetter =
+            currentSample.latencyMs != null &&
+                candidateSample.latencyMs != null &&
+                candidateSample.latencyMs + 100L <= currentSample.latencyMs &&
+                candidateSample.latencyMs * 3L <= currentSample.latencyMs * 2L
+        // 現在SIMの速度が未測定の片側比較では、電波と遅延が明確に優位な候補を速度ペナルティだけで落とさない
+        if (
+            current.verdict != QualityVerdict.GOOD &&
+                currentSample.speedKbps == null &&
+                candidateSample.speedKbps != null &&
+                candidateSample.speedKbps >= 1_000L &&
+                signalGain >= 6 &&
+                latencyClearlyBetter
+        ) {
+            return true
+        }
         val speedGain =
             currentSample.speedKbps?.let { currentSpeed ->
                 candidateSample.speedKbps?.let { candidateSpeed ->
@@ -179,9 +246,13 @@ object AutoSwitchDecider {
         config: MonitorConfig,
         quotaAdvantage: Boolean,
         millisSinceSwitch: Long,
+        disruptiveSwitchRequired: Boolean = false,
     ): Boolean {
         if (!quotaAdvantage || current.verdict != QualityVerdict.GOOD) return false
-        if (millisSinceSwitch < QUOTA_BALANCE_STABILITY_MS) return false
+        val requiredStabilityMs =
+            if (disruptiveSwitchRequired) DISRUPTIVE_QUOTA_STABILITY_MS
+            else QUOTA_BALANCE_STABILITY_MS
+        if (millisSinceSwitch < requiredStabilityMs) return false
         candidate.radio?.let {
             if (
                 radioQualityPenalty(it.rsrqDb, it.sinrDb) >= 20 ||
@@ -189,7 +260,9 @@ object AutoSwitchDecider {
             )
                 return false
         }
-        return candidate.dbm?.let { it > config.weakSignalDbm + 6 } ?: (candidate.signalLevel >= 3)
+        val signalMargin = if (disruptiveSwitchRequired) 10 else 6
+        return candidate.dbm?.let { it > config.weakSignalDbm + signalMargin }
+            ?: (candidate.signalLevel >= 3)
     }
 
     fun shouldTryQualityRecovery(
@@ -201,6 +274,9 @@ object AutoSwitchDecider {
     ): Boolean {
         if (!consecutiveThresholdReached || !current.needsRapidRecheck) return false
         if (current.connectivityFailure) return canUseAlternate(candidate)
+        // 電波表示や無線ヒントだけの低下で実測通信が悪化していない場合は、通信を切る一時切替を行わない
+        if (!current.activeDegradation) return false
+
         val candidateDbm = candidate.dbm
         val currentDbm = currentLine.dbm
         val currentRadioPenalty =
@@ -218,12 +294,27 @@ object AutoSwitchDecider {
                 candidateIntelligence.confidence >= 50 &&
                 (candidateIntelligence.penalty + 8 <= currentIntelligence.penalty ||
                     candidateIntelligence.capacityScore >= currentIntelligence.capacityScore + 18)
+
+        // DEGRADED（中程度の悪化）では、候補の電波が明確に優位な場合のみ一時切替を許可する
+        val isSevere = current.verdict == QualityVerdict.BAD
         if (candidateDbm != null) {
-            if (candidateDbm <= config.weakSignalDbm) return false
+            val minCandidateDbm = if (isSevere) config.weakSignalDbm else config.weakSignalDbm + 4
+            if (candidateDbm <= minCandidateDbm) return false
+            if (!isSevere) {
+                val signalClearlyBetter = currentDbm != null && candidateDbm >= currentDbm + 6
+                return signalClearlyBetter || qualityClearlyBetter || structureClearlyBetter
+            }
             return currentDbm == null ||
                 candidateDbm >= currentDbm - 6 ||
                 qualityClearlyBetter ||
                 structureClearlyBetter
+        }
+        if (!isSevere) {
+            return candidate.signalLevel >= 3 &&
+                (currentLine.signalLevel < 0 ||
+                    candidate.signalLevel >= currentLine.signalLevel + 1 ||
+                    qualityClearlyBetter ||
+                    structureClearlyBetter)
         }
         return candidate.signalLevel >= 2 &&
             (currentLine.signalLevel < 0 ||
@@ -259,8 +350,9 @@ object AutoSwitchDecider {
                 dbm <= -125 -> 60
                 dbm <= -120 -> 45
                 dbm <= config.weakSignalDbm -> 32
-                dbm <= config.weakSignalDbm + 6 -> 20
-                dbm <= config.weakSignalDbm + 14 -> 8
+                // 屋内などで日常的に出る -109〜-113 dBm 単独で DEGRADED(20) を踏まないよう抑制する
+                dbm <= config.weakSignalDbm + 5 -> 14
+                dbm <= config.weakSignalDbm + 12 -> 6
                 else -> 0
             }
         }
