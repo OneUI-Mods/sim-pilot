@@ -14,13 +14,14 @@ Automatic startup after device boot can be switched on or off in settings. The d
 - Separate data/call/message return preferences while connected to Wi-Fi.
 - Per-SIM signal, cell, and connection-quality information.
 - Data-plan management for monthly plans, custom periods, multiple top-ups, and manually entered remaining allowances.
-- Suppress switching during calls, with consecutive checks and cooldowns.
-- Stop monitoring while the screen is off; optional restoration after startup or updates.
+- Suppress switching during calls, with consecutive checks, cooldowns, hysteresis, ping-pong suppression, per-candidate backoff, and temporary hold after manual SIM switches.
+- Pre-switch verification to avoid disruptive switches on signal dips alone when connectivity is healthy, steady-state speed probing that excludes initial connection overhead, and active connectivity checks when OS validation lags.
+- Stop monitoring while the screen is off, avoid unnecessary cellular wakeups when automatic switching is OFF (Wi-Fi return only), and optionally restore after startup or updates.
 - Material 3 **Home**, **Radio**, and **Settings** sections, with local diagnostic-log viewing/export.
 
 ## Requirements and setup
 
-A supported DSDV device running Android 12 or later and Shizuku / Shizuku Plus are required. Earlier versions were primarily tested on a Galaxy S26 Ultra (SM-S948Q) with Android 16 / One UI 8.5. On other devices and OS versions, features are enabled only when a compatible switching method is detected.
+A supported DSDV device running Android 12 or later and Shizuku / Shizuku Plus are required. Features are enabled only when a compatible switching method is detected on the device.
 
 1. Install the distributed APK from [Releases](https://github.com/OneUI-Mods/sim-pilot/releases).
 2. Start Shizuku and authorize SIM Pilot.
