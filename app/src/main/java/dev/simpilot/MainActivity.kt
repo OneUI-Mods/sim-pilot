@@ -193,6 +193,72 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val LightFallbackColors =
+    lightColorScheme(
+        primary = Color(0xFF2463EB),
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFDCE6FF),
+        onPrimaryContainer = Color(0xFF001A4D),
+        secondary = Color(0xFF535E78),
+        onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFD7E2FF),
+        onSecondaryContainer = Color(0xFF101B32),
+        tertiary = Color(0xFF3E6378),
+        onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = Color(0xFFC2E8FF),
+        onTertiaryContainer = Color(0xFF001E2C),
+        error = Color(0xFFBA1A1A),
+        onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
+        background = Color(0xFFF8F9FC),
+        onBackground = Color(0xFF191C22),
+        surface = Color(0xFFF8F9FC),
+        onSurface = Color(0xFF191C22),
+        surfaceVariant = Color(0xFFE1E4EE),
+        onSurfaceVariant = Color(0xFF444752),
+        outline = Color(0xFF747782),
+        outlineVariant = Color(0xFFC4C6D2),
+        surfaceContainerLowest = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xFFF2F4F9),
+        surfaceContainer = Color(0xFFECEEF5),
+        surfaceContainerHigh = Color(0xFFE6E9F1),
+        surfaceContainerHighest = Color(0xFFE0E3EC),
+    )
+
+private val DarkFallbackColors =
+    darkColorScheme(
+        primary = Color(0xFFADC6FF),
+        onPrimary = Color(0xFF002D6F),
+        primaryContainer = Color(0xFF0B44A3),
+        onPrimaryContainer = Color(0xFFDCE6FF),
+        secondary = Color(0xFFBBC6E4),
+        onSecondary = Color(0xFF253048),
+        secondaryContainer = Color(0xFF3B4760),
+        onSecondaryContainer = Color(0xFFD7E2FF),
+        tertiary = Color(0xFFA6CCE3),
+        onTertiary = Color(0xFF093448),
+        tertiaryContainer = Color(0xFF254B60),
+        onTertiaryContainer = Color(0xFFC2E8FF),
+        error = Color(0xFFFFB4AB),
+        onError = Color(0xFF690005),
+        errorContainer = Color(0xFF93000A),
+        onErrorContainer = Color(0xFFFFDAD6),
+        background = Color(0xFF111318),
+        onBackground = Color(0xFFE2E2E9),
+        surface = Color(0xFF111318),
+        onSurface = Color(0xFFE2E2E9),
+        surfaceVariant = Color(0xFF444752),
+        onSurfaceVariant = Color(0xFFC4C6D2),
+        outline = Color(0xFF8E909C),
+        outlineVariant = Color(0xFF444752),
+        surfaceContainerLowest = Color(0xFF0C0E13),
+        surfaceContainerLow = Color(0xFF191C22),
+        surfaceContainer = Color(0xFF1D2026),
+        surfaceContainerHigh = Color(0xFF282A31),
+        surfaceContainerHighest = Color(0xFF33353D),
+    )
+
 @Composable
 private fun SimPilotTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
@@ -201,8 +267,8 @@ private fun SimPilotTheme(content: @Composable () -> Unit) {
         when {
             Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
             Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
-            dark -> darkColorScheme(primary = Color(0xFF9CCAFF), secondary = Color(0xFF6EE4C5))
-            else -> lightColorScheme(primary = Color(0xFF245EA8), secondary = Color(0xFF006B59))
+            dark -> DarkFallbackColors
+            else -> LightFallbackColors
         }
     MaterialTheme(colorScheme = colors, content = content)
 }
@@ -676,8 +742,7 @@ private fun Hero(
     hasPhonePermission: Boolean,
     onOpenPermissions: () -> Unit,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.tertiary
+    val colors = MaterialTheme.colorScheme
     Card(
         shape = RoundedCornerShape(30.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
@@ -685,16 +750,16 @@ private fun Hero(
     ) {
         Box(
             Modifier.fillMaxWidth()
-                .background(Brush.linearGradient(listOf(primary, secondary)))
+                .background(Brush.linearGradient(listOf(colors.primary, colors.tertiary)))
                 .padding(22.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = Color.White.copy(alpha = 0.17f), shape = CircleShape) {
+                    Surface(color = colors.onPrimary.copy(alpha = 0.17f), shape = CircleShape) {
                         Icon(
                             Icons.Rounded.SwapHoriz,
                             null,
-                            tint = Color.White,
+                            tint = colors.onPrimary,
                             modifier = Modifier.padding(10.dp).size(26.dp),
                         )
                     }
@@ -702,13 +767,13 @@ private fun Hero(
                     Column(Modifier.weight(1f)) {
                         Text(
                             "SIM Pilot",
-                            color = Color.White,
+                            color = colors.onPrimary,
                             fontSize = 26.sp,
                             fontWeight = FontWeight.Black,
                         )
                         Text(
                             "DSDV SMART FAILOVER",
-                            color = Color.White.copy(alpha = .76f),
+                            color = colors.onPrimary.copy(alpha = .76f),
                             fontSize = 11.sp,
                             letterSpacing = 1.7.sp,
                         )
@@ -721,21 +786,24 @@ private fun Hero(
                             .clip(CircleShape)
                             .background(
                                 if (config.enabled && snapshot.monitorRunning) Color(0xFF80FFDA)
-                                else Color.White.copy(.5f),
+                                else colors.onPrimary.copy(.5f),
                             ),
                     )
                     Spacer(Modifier.width(9.dp))
                     AnimatedContent(snapshot.status, label = "status") { status ->
                         Text(
                             status,
-                            color = Color.White,
+                            color = colors.onPrimary,
                             style = MaterialTheme.typography.titleSmall,
                         )
                     }
                 }
                 if (!hasPhonePermission) {
                     TextButton(onClick = onOpenPermissions) {
-                        Text(stringResource(R.string.open_phone_permissions), color = Color.White)
+                        Text(
+                            stringResource(R.string.open_phone_permissions),
+                            color = colors.onPrimary,
+                        )
                     }
                 }
             }
