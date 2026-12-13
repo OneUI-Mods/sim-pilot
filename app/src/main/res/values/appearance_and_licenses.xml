@@ -1,0 +1,19 @@
+<resources>
+    <string name="material_you" translatable="false">Material You</string>
+    <string name="material_you_description">Match app colors to your wallpaper (uses default blue theme when off)</string>
+    <string name="material_you_unavailable">Not supported on this device; using default blue theme</string>
+    <string name="catalog_app">This app</string>
+    <string name="catalog_libraries">Open-source libraries</string>
+    <string name="catalog_summary">App and open-source components (%1$d)</string>
+    <string name="catalog_search">Search by name, license or ID</string>
+    <string name="catalog_empty">No matching components</string>
+    <string name="catalog_copied">Copied</string>
+    <string name="catalog_title">Licenses</string>
+    <string name="catalog_back">Back</string>
+    <string name="catalog_error">Could not load this license.</string>
+    <string name="catalog_project">Project repository</string>
+    <string name="catalog_rights">Proprietary</string>
+    <string name="catalog_source">See THIRD_PARTY_NOTICES.md in the source distribution for all dependency attributions.</string>
+    <string name="catalog_usage">Used to validate and combine RIL values and retrieve cell information and radio parameters.</string>
+    <string name="catalog_clear">Clear search</string>
+</resources>

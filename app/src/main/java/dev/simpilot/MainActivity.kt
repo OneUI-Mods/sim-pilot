@@ -7,7 +7,6 @@ import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
 import android.provider.Settings
@@ -47,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Message
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -90,6 +88,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,8 +101,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +112,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -157,7 +159,15 @@ class MainActivity : ComponentActivity() {
         repository = SimRepository(this, mainExecutor)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
         Shizuku.addRequestPermissionResultListener(permissionListener)
-        setContent { SimPilotTheme { SimPilotApp(repository) } }
+        setContent {
+            var dynamicColor by remember { mutableStateOf(isMaterialYouEnabled(this)) }
+            SimPilotTheme(dynamicColor) {
+                SimPilotApp(repository, dynamicColor) { enabled ->
+                    setMaterialYouEnabled(this, enabled)
+                    dynamicColor = enabled
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -260,22 +270,37 @@ private val DarkFallbackColors =
     )
 
 @Composable
-private fun SimPilotTheme(content: @Composable () -> Unit) {
+private fun MainActivity.SimPilotTheme(
+    dynamicColor: Boolean = isMaterialYouEnabled(this),
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val colors =
         when {
-            Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
-            Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
+            dynamicColor && isMaterialYouSupported() && dark -> dynamicDarkColorScheme(context)
+            dynamicColor && isMaterialYouSupported() -> dynamicLightColorScheme(context)
             dark -> DarkFallbackColors
             else -> LightFallbackColors
         }
+    val view = LocalView.current
+    SideEffect {
+        WindowCompat.getInsetsController(window, view).apply {
+            val light = colors.surface.luminance() > 0.5f
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
     MaterialTheme(colorScheme = colors, content = content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SimPilotApp(repository: SimRepository) {
+private fun SimPilotApp(
+    repository: SimRepository,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     var snapshot by remember { mutableStateOf(AppState.current()) }
     var config by remember { mutableStateOf(AppPreferences(context).load()) }
@@ -681,6 +706,8 @@ private fun SimPilotApp(repository: SimRepository) {
                         )
                     AppPage.SETTINGS ->
                         SettingsPageScreen(
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
                             config = config,
                             lines = snapshot.lines,
                             dataSubId = snapshot.dataSubId,
@@ -1358,6 +1385,8 @@ private fun RadioDetailRow(label: String, value: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsPageScreen(
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
     config: MonitorConfig,
     lines: List<SimLine>,
     dataSubId: Int,
@@ -1369,6 +1398,14 @@ private fun SettingsPageScreen(
 ) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
+    var selectedLicense by rememberSaveable { mutableStateOf<String?>(null) }
+    fun back() {
+        if (page == SettingsPage.LICENSES && selectedLicense != null) {
+            selectedLicense = null
+        } else {
+            page = SettingsPage.HOME
+        }
+    }
     var startOnBoot by remember { mutableStateOf(AppPreferences(context).startOnBoot) }
     var backProgress by remember { mutableStateOf(0f) }
     var backDirection by remember { mutableStateOf(1f) }
@@ -1378,13 +1415,7 @@ private fun SettingsPageScreen(
                 backProgress = event.progress
                 backDirection = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
             }
-            page =
-                when (page) {
-                    SettingsPage.APP_LICENSE,
-                    SettingsPage.NETMONSTER_LICENSE,
-                    SettingsPage.SHIZUKU_LICENSE -> SettingsPage.LICENSES
-                    else -> SettingsPage.HOME
-                }
+            back()
         } finally {
             backProgress = 0f
             backDirection = 1f
@@ -1397,7 +1428,14 @@ private fun SettingsPageScreen(
         alpha = 1f - 0.14f * backProgress
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        if (page == SettingsPage.LOGS) {
+        if (page == SettingsPage.LICENSES) {
+            LicenseScreen(
+                modifier = pageTransitionModifier,
+                selectedId = selectedLicense,
+                onSelect = { selectedLicense = it },
+                onBack = ::back,
+            )
+        } else if (page == SettingsPage.LOGS) {
             DiagnosticLogsScreen(
                 onBack = { page = SettingsPage.HOME },
                 modifier = pageTransitionModifier,
@@ -1488,7 +1526,14 @@ private fun SettingsPageScreen(
                             }
                         }
                         item {
-                            SettingsCategory(Icons.Rounded.Shield, "ライセンス", "SIM Pilotと第三者ライブラリ") {
+                            MaterialYouSetting(dynamicColor, onDynamicColorChange)
+                        }
+                        item {
+                            SettingsCategory(
+                                Icons.Rounded.Shield,
+                                stringResource(R.string.catalog_title),
+                                stringResource(R.string.catalog_summary, licenseEntries.size),
+                            ) {
                                 page = SettingsPage.LICENSES
                             }
                         }
@@ -1658,33 +1703,8 @@ private fun SettingsPageScreen(
                             )
                         }
                     }
-                    SettingsPage.LOGS -> Unit
-                    SettingsPage.LICENSES -> {
-                        item { SettingsPageHeader("ライセンス") { page = SettingsPage.HOME } }
-                        item {
-                            LicenseOverview(
-                                onAppLicense = { page = SettingsPage.APP_LICENSE },
-                                onNetMonsterLicense = { page = SettingsPage.NETMONSTER_LICENSE },
-                                onShizukuLicense = { page = SettingsPage.SHIZUKU_LICENSE },
-                            )
-                        }
-                    }
-                    SettingsPage.APP_LICENSE -> {
-                        item {
-                            SettingsPageHeader("SIM Pilotライセンス") { page = SettingsPage.LICENSES }
-                        }
-                        item { LicenseText("licenses/SIM-Pilot-LICENSE.txt") }
-                    }
-                    SettingsPage.NETMONSTER_LICENSE -> {
-                        item {
-                            SettingsPageHeader("NetMonster Core") { page = SettingsPage.LICENSES }
-                        }
-                        item { LicenseText("licenses/netmonster-core-LICENSE.txt") }
-                    }
-                    SettingsPage.SHIZUKU_LICENSE -> {
-                        item { SettingsPageHeader("Shizuku API") { page = SettingsPage.LICENSES } }
-                        item { LicenseText("licenses/shizuku-LICENSE.txt") }
-                    }
+                    SettingsPage.LOGS,
+                    SettingsPage.LICENSES -> Unit
                 }
             }
     }
@@ -1697,147 +1717,38 @@ private enum class SettingsPage {
     DATA_PLANS,
     LOGS,
     LICENSES,
-    APP_LICENSE,
-    NETMONSTER_LICENSE,
-    SHIZUKU_LICENSE,
 }
 
 @Composable
-private fun LicenseOverview(
-    onAppLicense: () -> Unit,
-    onNetMonsterLicense: () -> Unit,
-    onShizukuLicense: () -> Unit,
-) {
-    val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "SIM Pilot ${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "Copyright © 2026 ryuya0124 · All rights reserved",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "SIM Pilot本体は権利留保です。第三者コンポーネントにはそれぞれのライセンスが適用されます。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FilledTonalButton(onClick = onAppLicense, modifier = Modifier.fillMaxWidth()) {
-                    Text("SIM Pilotの全文を表示")
-                }
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "NetMonster Core 1.3.0",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("Copyright 2019 Michal Mroček", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Apache License 2.0",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "RIL値の検証・統合、セル情報と無線パラメータの取得に使用しています。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FilledTonalButton(
-                    onClick = onNetMonsterLicense,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Apache 2.0全文を表示")
-                }
-                TextButton(
-                    onClick = {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/mroczis/netmonster-core"),
-                            ),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("公式リポジトリ")
-                }
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Shizuku API / Provider 13.1.5",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("Copyright © 2021 RikkaW", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "MIT License",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                )
-                FilledTonalButton(onClick = onShizukuLicense, modifier = Modifier.fillMaxWidth()) {
-                    Text("MIT License全文を表示")
-                }
-                TextButton(
-                    onClick = {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/RikkaApps/Shizuku-API"),
-                            ),
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("公式リポジトリ")
-                }
-            }
-        }
-        Text(
-            "AndroidX / Jetpack ComposeはApache License 2.0です。全依存関係の帰属情報はソース配布物のTHIRD_PARTY_NOTICES.mdで管理しています。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun LicenseText(assetPath: String) {
-    val context = LocalContext.current
-    val text =
-        remember(assetPath) {
-            runCatching { context.assets.open(assetPath).bufferedReader().use { it.readText() } }
-                .getOrElse { "ライセンス本文を読み込めませんでした。" }
-        }
+private fun MaterialYouSetting(dynamicColor: Boolean, onChange: (Boolean) -> Unit) {
+    val supported = isMaterialYouSupported()
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        androidx.compose.foundation.text.selection.SelectionContainer {
-            Text(
-                text,
-                Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.material_you),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    stringResource(
+                        if (supported) R.string.material_you_description
+                        else R.string.material_you_unavailable,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = supported && dynamicColor,
+                onCheckedChange = onChange,
+                enabled = supported,
             )
         }
     }

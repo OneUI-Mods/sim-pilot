@@ -1,0 +1,18 @@
+<resources>
+    <string name="material_you_description">壁紙の色に合わせたテーマカラーを適用します（オフ時は標準のブルーテーマ）</string>
+    <string name="material_you_unavailable">この端末では利用できないため、標準のブルーテーマを使用します</string>
+    <string name="catalog_app">このアプリ</string>
+    <string name="catalog_libraries">オープンソースライブラリ</string>
+    <string name="catalog_summary">このアプリと使用しているライブラリ（%1$d 件）</string>
+    <string name="catalog_search">名前・ライセンス・ID で検索</string>
+    <string name="catalog_empty">該当する項目がありません</string>
+    <string name="catalog_copied">コピーしました</string>
+    <string name="catalog_title">ライセンス</string>
+    <string name="catalog_back">戻る</string>
+    <string name="catalog_error">ライセンスを読み込めませんでした</string>
+    <string name="catalog_project">公式リポジトリ</string>
+    <string name="catalog_rights">権利留保</string>
+    <string name="catalog_source">全依存関係の帰属情報はソース配布物の THIRD_PARTY_NOTICES.md に記載しています。</string>
+    <string name="catalog_usage">RIL 値の検証・統合、セル情報と無線パラメータの取得に使用しています。</string>
+    <string name="catalog_clear">検索をクリア</string>
+</resources>
