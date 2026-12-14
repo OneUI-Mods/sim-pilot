@@ -6,7 +6,7 @@
 
 ## 端末起動時の自動起動
 
-端末起動時の自動起動を設定画面からON／OFFにできます。設定していない場合の初期値をONにし、保存済みのOFFは維持します。自動起動は既に選択した機能だけを復帰し、機能の全体スイッチや権限、ロック中の制限を変更しません。「設定」に追加しました。OFFでもアプリを開くと、選択済みの監視やWi-Fi復帰を再開できます。
+「設定」の「端末起動時に自動起動」は初期設定でONです。すでにOFFにしている場合はその設定を維持します。端末起動後は有効にした監視・Wi-Fi復帰だけを再開し、各機能のスイッチや権限、ロック中の制限は変更しません。自動起動がOFFでも、アプリを開くとこれらの機能を再開できます。
 
 ## 主な機能
 
@@ -15,15 +15,20 @@
 - SIM別の電波・セル・通信品質の表示。
 - 月次・期間指定・複数トッピング・手動残量に対応したデータプラン管理。
 - 通話中の切り替え抑制、連続判定・クールダウン・ヒステリシス・ピンポン抑制・候補別バックオフ、手動切り替え後の一時保持。
-- 電波表示だけの低下で不要な一時切り替えを行わない事前確認と、初期接続オーバーヘッドを除いた定常転送の速度測定（OS側の検証反映が遅い場合の実測疎通確認にも対応）。
-- 消灯中の監視停止、自動切替OFF（Wi-Fi復帰専用）時の不要な起床抑制、起動・更新後の自動復帰。
-- Material 3の「ホーム」「無線」「設定」と、端末内の診断ログ表示・書き出し。
+- 一時切り替えの前に通信品質を確認し、電波表示だけが低下した場合の不要な切り替えを防止。OSの検証結果の反映が遅い場合は、実際に通信して疎通を確認します。
+- 速度測定では、十分なデータが得られれば、初期接続の待ち時間を除いた定常転送区間の速度を優先します。
+- 消灯中の監視停止、自動切替OFF（Wi-Fi復帰専用）時の不要な起床抑制、端末起動・アプリ更新後の自動復帰。
+- 端末内の診断ログの表示・書き出し。
+- 「ホーム」「無線」「設定」の3画面はJetpack ComposeとMaterial 3を使用しています。「設定」の **Material You**（初期設定はON）で壁紙に合わせたテーマカラーを適用します（Dynamic Color）。OFFにすると標準のブルーテーマに戻ります。
+- 「設定」→「ライセンス」から、SIM Pilot本体とオープンソースライブラリをまとめたフルスクリーンの一覧を開けます。名前・ライセンス・IDで検索でき、詳細画面ではライセンス全文を読んだり、クリップボードにコピーしたりできます。
 
 ## 対応環境・初期設定
 
-Android 12以降の対応するDSDV端末とShizuku / Shizuku Plusが必要です。端末の切り替え方法を検出できた機能だけを有効にします。
+Android 12（API 31）以降を搭載した `arm64-v8a` 対応のDSDV端末と、ShizukuまたはShizuku Plusが必要です。端末で切り替え方法を検出できた機能だけを有効にします。
 
-1. [Releases](https://github.com/OneUI-Mods/sim-pilot/releases)から配布APKをインストールします。
+安定版 v1.11.3 のターゲットSDKはAPI 37です。リリースAPKでは、R8でコードを圧縮し、未使用のリソースを削除して、収録ロケールを英語と日本語に絞ることで容量を抑えています。
+
+1. [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest) から配布APKをインストールします。
 2. Shizukuを起動してSIM Pilotへのアクセスを許可します。
 3. 電話・位置情報の権限を許可し、必要に応じてバッテリー最適化の対象外にします。
 4. 「設定」で品質判定とWi-Fi接続時の動作、データプランを確認します。
@@ -43,10 +48,8 @@ Android 12以降の対応するDSDV端末とShizuku / Shizuku Plusが必要で�
 
 ## 開発者向け・ライセンス
 
-ビルド、内部構造、検証方法は[開発者向けガイド](docs/development.md)に分けています。不具合報告は[Issues](https://github.com/OneUI-Mods/sim-pilot/issues)へ、端末・OS・対象アプリの版と再現手順を添えてください。
+ビルド手順、内部構造、検証方法は[開発者向けガイド](docs/development.md)を、使用するツールのバージョンは[ビルド環境](docs/build-environment.md)を参照してください。不具合報告は[Issues](https://github.com/OneUI-Mods/sim-pilot/issues)へ、端末・OS・対象アプリの版と再現手順を添えてください。
 
-SIM Pilot本体は[LICENSE](LICENSE)に記載のAll rights reservedです。publicであることは再配布の許諾を意味しません。第三者コンポーネントは[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)を参照してください。
+SIM Pilot本体は[LICENSE](LICENSE)に記載のとおり **All rights reserved** です。リポジトリの公開は再配布の許諾を意味しません。第三者コンポーネントは[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)を参照してください。
 
 [OneUI Modsのアプリ一覧](https://github.com/OneUI-Mods)
-
-[Build environment / ビルド環境](docs/build-environment.md)

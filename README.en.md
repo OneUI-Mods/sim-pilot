@@ -1,31 +1,36 @@
 # SIM Pilot
 
-[日本語](README.md) · English
+[日本語](README.md) · [English](README.en.md)
 
 Manage default SIMs for data, calls, and messages separately on a dual-SIM device. Compare signal and connection quality to switch the data SIM automatically.
 
 ## Automatic startup after boot
 
-Automatic startup after device boot can be switched on or off in settings. The default is on when no choice has been saved; an existing off choice is preserved. Startup only restores configured behavior and does not override feature switches, permissions, or lock-state restrictions. The switch is in Settings. Opening the app can still resume configured monitoring and Wi-Fi restoration.
+In **Settings**, **Start automatically after device boot** is on by default. If you previously turned it off, it stays off. After boot, SIM Pilot resumes only the monitoring and Wi-Fi restore features you enabled. Feature switches, permissions, and lock-screen restrictions remain unchanged. Even with automatic startup off, you can resume these features by opening the app.
 
 ## Features
 
 - Manual switching and automatic switching when connectivity degrades.
-- Separate data/call/message return preferences while connected to Wi-Fi.
+- When Wi-Fi connects, restore your preferred SIM for each of data, calls, and messages.
 - Per-SIM signal, cell, and connection-quality information.
 - Data-plan management for monthly plans, custom periods, multiple top-ups, and manually entered remaining allowances.
-- Suppress switching during calls, with consecutive checks, cooldowns, hysteresis, ping-pong suppression, per-candidate backoff, and temporary hold after manual SIM switches.
-- Pre-switch verification to avoid disruptive switches on signal dips alone when connectivity is healthy, steady-state speed probing that excludes initial connection overhead, and active connectivity checks when OS validation lags.
-- Stop monitoring while the screen is off, avoid unnecessary cellular wakeups when automatic switching is OFF (Wi-Fi return only), and optionally restore after startup or updates.
-- Material 3 **Home**, **Radio**, and **Settings** sections, with local diagnostic-log viewing/export.
+- Switching is suppressed during calls. Safeguards include consecutive checks, cooldowns, hysteresis, ping-pong suppression, per-candidate backoff, and a temporary hold after manual switches.
+- SIM Pilot checks connection quality before a temporary switch so a signal dip alone won't trigger it. If Android is slow to report network validation, SIM Pilot tests connectivity directly.
+- When enough data is available, speed tests prioritize steady-state throughput, excluding initial connection overhead.
+- Monitoring pauses while the screen is off. SIM Pilot avoids unnecessary wakeups when automatic switching is off (Wi-Fi restore only) and can resume enabled features after device boot or app updates.
+- View and export diagnostic logs stored on the device.
+- The **Home**, **Radio**, and **Settings** screens use Jetpack Compose and Material 3. In **Settings**, **Material You** is on by default and matches the theme to your wallpaper using Dynamic Color. Turn it off to restore the standard blue theme.
+- Open **Settings** → **Licenses** for a single full-screen list covering SIM Pilot and its open-source libraries. Search by name, license, or ID, then open an entry to read the full license text or copy it to the clipboard.
 
 ## Requirements and setup
 
-A supported DSDV device running Android 12 or later and Shizuku / Shizuku Plus are required. Features are enabled only when a compatible switching method is detected on the device.
+You need an `arm64-v8a` DSDV device running Android 12 (API 31) or later and either Shizuku or Shizuku Plus. Features are enabled only when a compatible switching method is detected on the device.
 
-1. Install the distributed APK from [Releases](https://github.com/OneUI-Mods/sim-pilot/releases).
+The stable release v1.11.3 targets API 37. To keep the APK small, the release build shrinks code with R8, removes unused resources, and includes only the English and Japanese locales.
+
+1. Install the APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest).
 2. Start Shizuku and authorize SIM Pilot.
-3. Grant phone and location permissions; exclude the app from battery optimization if needed.
+3. Grant phone and location permissions. Exclude the app from battery optimization if needed.
 4. Review quality thresholds, Wi-Fi behavior, and data plans in **Settings**.
 5. Enable **Automatically switch data SIM**.
 
@@ -33,20 +38,18 @@ A supported DSDV device running Android 12 or later and Shizuku / Shizuku Plus a
 
 Quality measurements use network data. Automatic failover stops on Wi-Fi, and monitoring/network measurements stop while the screen is off. Switching or comparison may briefly interrupt connectivity. Switching during calls is suppressed, but uninterrupted operation of every communication app is not guaranteed.
 
-OS data-usage accounting can lag. Consult the carrier for billing and exact remaining allowances; use manual balances when needed. Even with automatic restoration enabled, switching waits until Shizuku is running.
+OS data-usage accounting can lag. Consult your carrier for billing and exact remaining allowances. Enter the remaining balance manually if needed. Even with automatic restoration enabled, switching waits until Shizuku is running.
 
 ## Privacy and disabling
 
-Diagnostic logs are stored locally. Phone numbers, ICCIDs, and IMEIs are not logged. Logs do contain carrier names, signal values, cell identifiers, traffic usage, and switching history; review them before sharing. Connectivity checks use Android's connectivity-check endpoints, and speed measurements use Cloudflare Speed Test.
+Diagnostic logs are stored locally. Phone numbers, ICCIDs, and IMEIs are not logged. Logs contain carrier names, signal values, cell identifiers, data usage, and switching history. Review them before sharing. Connectivity checks use Android's connectivity-check endpoints, and speed measurements use Cloudflare Speed Test.
 
 Turn the automatic-switching option OFF to stop it. Restore the default data/call/message SIMs manually if needed.
 
 ## Development and license
 
-Build instructions, architecture, and verification are in the [developer guide (Japanese)](docs/development.md). Report problems through [Issues](https://github.com/OneUI-Mods/sim-pilot/issues), including device, OS and target-app versions, and reproduction steps.
+See the [developer guide (Japanese)](docs/development.md) for build instructions, architecture, and verification, and the [build environment](docs/build-environment.md) for tool versions. Report problems through [Issues](https://github.com/OneUI-Mods/sim-pilot/issues), including your device model, OS and target app versions, and steps to reproduce the issue.
 
 SIM Pilot is **All rights reserved**, as stated in [LICENSE](LICENSE). A public repository does not grant redistribution permission. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party components.
 
 [OneUI Mods app catalog](https://github.com/OneUI-Mods)
-
-[Build environment / ビルド環境](docs/build-environment.md)
