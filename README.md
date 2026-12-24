@@ -26,7 +26,7 @@
 
 Android 12（API 31）以降を搭載した `arm64-v8a` 対応のDSDV端末と、ShizukuまたはShizuku Plusが必要です。端末で切り替え方法を検出できた機能だけを有効にします。
 
-安定版 v1.11.3 のターゲットSDKはAPI 37です。リリースAPKでは、R8でコードを圧縮し、未使用のリソースを削除して、収録ロケールを英語と日本語に絞ることで容量を抑えています。
+安定版 v1.11.4 のターゲットSDKはAPI 37です。リリースAPKでは、R8でコードを圧縮し、未使用のリソースを削除して、収録ロケールを英語と日本語に絞ることで容量を抑えています。
 
 1. [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest) から配布APKをインストールします。
 2. Shizukuを起動してSIM Pilotへのアクセスを許可します。

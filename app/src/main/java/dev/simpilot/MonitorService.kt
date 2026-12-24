@@ -207,6 +207,7 @@ class MonitorService : Service() {
         scheduleNext(0, forceDeepProbe = true)
     }
     private val shizukuDeadListener = Shizuku.OnBinderDeadListener {
+        ShellUserServiceManager.reset()
         backendInfo = null
         AppState.update {
             it.copy(

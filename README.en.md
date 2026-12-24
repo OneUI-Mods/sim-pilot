@@ -26,7 +26,7 @@ In **Settings**, **Start automatically after device boot** is on by default. If 
 
 You need an `arm64-v8a` DSDV device running Android 12 (API 31) or later and either Shizuku or Shizuku Plus. Features are enabled only when a compatible switching method is detected on the device.
 
-The stable release v1.11.3 targets API 37. To keep the APK small, the release build shrinks code with R8, removes unused resources, and includes only the English and Japanese locales.
+The stable release v1.11.4 targets API 37. To keep the APK small, the release build shrinks code with R8, removes unused resources, and includes only the English and Japanese locales.
 
 1. Install the APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest).
 2. Start Shizuku and authorize SIM Pilot.
