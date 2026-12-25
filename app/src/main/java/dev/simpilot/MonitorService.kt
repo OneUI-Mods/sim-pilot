@@ -31,14 +31,19 @@ import android.telephony.SubscriptionManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.floor
 import kotlin.math.roundToLong
 import rikka.shizuku.Shizuku
 
@@ -46,6 +51,9 @@ class MonitorService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val usageWorker = BackgroundExecutors.serial("SimPilotUsage")
     private val radioWorker = Executors.newSingleThreadExecutor()
+    private val probeRunner = BoundedProbeRunner()
+    private val probeLogWorker = BackgroundExecutors.serial("SimPilotProbeLog", daemon = true)
+    private val disconnectWorker = BackgroundExecutors.serial("SimPilotDisconnect", daemon = true)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var prefs: AppPreferences
     private lateinit var switchAudit: SwitchAudit
@@ -53,10 +61,11 @@ class MonitorService : Service() {
     private lateinit var connectivity: ConnectivityManager
     private lateinit var powerManager: PowerManager
     private lateinit var subscriptionManager: SubscriptionManager
-    private var badSamples = 0
+    @Volatile private var badSamples = 0
     private var lastAcceptedBadSampleAtElapsed = 0L
     private var latencyEndpointIndex = 0
     private var lastSpeedProbeAtElapsed = 0L
+    private var comparisonRevertGraceUntilElapsed = 0L
     private var lastPeriodicAlternateProbeAtElapsed = 0L
     private var lastRadioRefreshAtElapsed = 0L
     private var lastRadioTopology: Map<Int, String> = emptyMap()
@@ -66,8 +75,9 @@ class MonitorService : Service() {
     private val usageCache = ConcurrentHashMap<Int, TimedUsage>()
     private val controlState = SwitchControlState()
     @Volatile private var autoSwitchEnabled = false
-    private var directAlternateRetryAfterElapsed = 0L
-    private var boundNetworkProbeRetryAfterElapsed = 0L
+    @Volatile private var directAlternateRetryAfterElapsed = 0L
+    private var consecutiveDirectAlternateFailures = 0
+    private var lastActiveSubIds = emptySet<Int>()
     private var networkCallbackRegistered = false
     private var cellularNetworkCallbackRegistered = false
     private val cellularNetworks = ConcurrentHashMap.newKeySet<Network>()
@@ -84,10 +94,12 @@ class MonitorService : Service() {
     private val forceDeepProbeRequested = AtomicBoolean(false)
     private val usageRefreshInFlight = AtomicBoolean(false)
     private val radioRefreshInFlight = AtomicBoolean(false)
-    private val activeProbeConnection = AtomicReference<HttpURLConnection?>(null)
+    private val activeProbeConnection = AtomicReference<ProbeConnection?>(null)
     private val lastWakeAtElapsed = AtomicReference<Long?>(null)
     private val realtimeTriggerLogGate = PerKeyLogGate(REALTIME_TRIGGER_LOG_INTERVAL_MS)
-    private val stableCycleLogGate = RepeatedStateLogGate(STABLE_LOG_INTERVAL_MS)
+    private val stableCycleLogGate = RepeatedStateLogGate(STEADY_GOOD_LOG_INTERVAL_MS)
+    private val steadyQualityLogGate = RepeatedStateLogGate(STEADY_GOOD_LOG_INTERVAL_MS)
+    private val radioSnapshotLogGates = mutableMapOf<Int, RepeatedStateLogGate>()
     private val decisionLogGate = RepeatedStateLogGate(STABLE_LOG_INTERVAL_MS)
     private val scheduledCycle = Runnable {
         scheduledAtElapsed = Long.MAX_VALUE
@@ -138,10 +150,7 @@ class MonitorService : Service() {
     private val subscriptionsChangedListener =
         object : SubscriptionManager.OnSubscriptionsChangedListener() {
             override fun onSubscriptionsChanged() {
-                // SIM構成が変化したらプローブ可否のキャッシュと候補バックオフを初期化する
-                directAlternateRetryAfterElapsed = 0L
-                boundNetworkProbeRetryAfterElapsed = 0L
-                controlState.clearCandidateBackoffs()
+                resetDirectAlternateFailures()
                 requestRealtimeCheck("active_subscriptions", 200)
             }
         }
@@ -183,7 +192,7 @@ class MonitorService : Service() {
                     Intent.ACTION_SCREEN_OFF -> {
                         if (powerManager.isInteractive) return
                         cancelScheduledCycle()
-                        activeProbeConnection.getAndSet(null)?.disconnect()
+                        cancelActiveProbe()
                         forceDeepProbeRequested.set(false)
                         rerunRequested.set(false)
                         badSamples = 0
@@ -379,6 +388,10 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         stopped.set(true)
+        cancelActiveProbe()
+        probeRunner.shutdown()
+        probeLogWorker.shutdown()
+        disconnectWorker.shutdown()
         mainHandler.removeCallbacksAndMessages(null)
         if (networkCallbackRegistered)
             runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
@@ -504,6 +517,10 @@ class MonitorService : Service() {
             }
     }
 
+    // 消灯後すぐに画面が復帰した場合も、進行中だった測定は次の監視周期に持ち越さない。
+    private fun cycleInterrupted(): Boolean =
+        stopped.get() || !powerManager.isInteractive || lastWakeAtElapsed.get() != null
+
     private fun runCycle(forceDeepProbe: Boolean) {
         val cycleStartedAtElapsed = SystemClock.elapsedRealtime()
         val wakeStartedAtElapsed =
@@ -523,6 +540,13 @@ class MonitorService : Service() {
         if (!powerManager.isInteractive) return
         sims.resume()
         val lines = sims.refresh()
+        // 既定SIM変更の通知だけで比較中の履歴を消さず、実際にSIM構成が変わった場合に初期化する。
+        val activeSubIds = lines.mapTo(mutableSetOf()) { it.subId }
+        if (activeSubIds != lastActiveSubIds) {
+            lastActiveSubIds = activeSubIds
+            controlState.clearCandidateBackoffs()
+            alternateProbeCache.clear()
+        }
         val userUnlocked = getSystemService(UserManager::class.java).isUserUnlocked
         val observedChanges =
             if (userUnlocked) {
@@ -578,6 +602,7 @@ class MonitorService : Service() {
         val cycleKey =
             listOf(
                     transport,
+                    badSamples > 0,
                     cycleFields["lines"],
                     cycleFields["dataSubId"],
                     cycleFields["voiceSubId"],
@@ -587,7 +612,7 @@ class MonitorService : Service() {
                 )
                 .joinToString("|")
         val cycleLogDecision =
-            if ((config.enabled && transport == "cellular") || forceDeepProbe) {
+            if (forceDeepProbe || wakeStartedAtElapsed != null || badSamples > 0) {
                 LogGateDecision(shouldLog = true)
             } else {
                 stableCycleLogGate.evaluate(cycleKey, cycleStartedAtElapsed)
@@ -684,7 +709,8 @@ class MonitorService : Service() {
         val caps = cellularNetwork?.let(connectivity::getNetworkCapabilities)
         val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val switchIsSettling =
-            System.currentTimeMillis() - prefs.lastSwitchAt in 0 until NETWORK_SETTLE_GRACE_MS
+            SystemClock.elapsedRealtime() < comparisonRevertGraceUntilElapsed ||
+                System.currentTimeMillis() - prefs.lastSwitchAt in 0 until NETWORK_SETTLE_GRACE_MS
         if (switchIsSettling && (cellularNetwork == null || !validated)) {
             badSamples = 0
             scheduleNext(1_000)
@@ -718,10 +744,14 @@ class MonitorService : Service() {
         }
         val latencyProbeStarted = SystemClock.elapsedRealtime()
         val latencyProbeAttempted = cellularNetwork != null
-        val latency = cellularNetwork?.let { latencyProbe(it, allowDefaultFallback = true) }
+        val latencyOutcome =
+            cellularNetwork?.let {
+                latencyProbe(it, allowDefaultFallback = true, verifySecondEndpointOnFailure = true)
+            } ?: LatencyProbeOutcome(null, allEndpointsFailed = false)
+        val latency = latencyOutcome.latencyMs
         val latencyProbeFailed = latencyProbeAttempted && latency == null
         val latencyProbeElapsedMs = SystemClock.elapsedRealtime() - latencyProbeStarted
-        if (!powerManager.isInteractive) {
+        if (cycleInterrupted()) {
             badSamples = 0
             return
         }
@@ -741,16 +771,16 @@ class MonitorService : Service() {
         val periodicSpeedDue =
             nowElapsed - lastSpeedProbeAtElapsed >=
                 maxOf(config.intervalSeconds * 10_000L, MIN_PERIODIC_SPEED_INTERVAL_MS)
-        // 未検証かつ遅延プローブも失敗した回線では速度測定を重ねず、長時間ブロッキングを避ける
-        val deadUnvalidatedNetwork = !validated && latency == null
+        // OSが検証済みのままでも、遅延測定に失敗した回線には速度測定を重ねない。
         val shouldMeasureSpeed =
             wakeStartedAtElapsed == null &&
-                !deadUnvalidatedNetwork &&
+                cellularNetwork != null &&
+                !latencyProbeFailed &&
+                latency != null &&
                 (forceDeepProbe ||
                     (rapidSpeedDue &&
                         (weakSignal ||
                             radioQualityPoor ||
-                            latency == null ||
                             latency > config.latencyThresholdMs * 2L / 3L)) ||
                     periodicSpeedDue)
         val speedProbeStarted = SystemClock.elapsedRealtime()
@@ -763,7 +793,7 @@ class MonitorService : Service() {
         val speedProbeFailed = speedProbeAttempted && speed == null
         val speedProbeElapsedMs =
             if (shouldMeasureSpeed) SystemClock.elapsedRealtime() - speedProbeStarted else 0L
-        if (!powerManager.isInteractive) {
+        if (cycleInterrupted()) {
             badSamples = 0
             return
         }
@@ -789,6 +819,7 @@ class MonitorService : Service() {
                 radioReasons = currentIntelligence.reasons,
                 latencyProbeFailed = latencyProbeFailed,
                 speedProbeFailed = speedProbeFailed,
+                connectivityProbeFailed = latencyOutcome.allEndpointsFailed,
             )
         var assessment = AutoSwitchDecider.assess(sample, config)
         val verdict = assessment.verdict
@@ -821,7 +852,7 @@ class MonitorService : Service() {
         val primaryStatus = buildString {
             append(current.title)
             append(" · ")
-            append(latency?.let { "${it}ms" } ?: if (validated) "疎通確認済み" else "通信未検証")
+            append(latency?.let { "${it}ms" } ?: if (latencyProbeFailed) "疎通確認失敗" else "通信未検証")
             speed?.let { append(" · ${it}kbps") }
             append(" · score ${assessment.score}")
             if (assessment.needsRapidRecheck) append(" · 切替先を確認中")
@@ -834,10 +865,18 @@ class MonitorService : Service() {
                 badSamples = badSamples,
             )
         }
-        DiagnosticLog.info(
-            this,
-            "primary_quality_result",
-            "現在のデータSIMを先行判定",
+        val primaryResultAt = SystemClock.elapsedRealtime()
+        val primaryBadSamples = badSamples
+        val steadyPrimary =
+            verdict == QualityVerdict.GOOD &&
+                primaryBadSamples == 0 &&
+                !forceDeepProbe &&
+                wakeStartedAtElapsed == null &&
+                !latencyProbeFailed &&
+                !speedProbeFailed &&
+                speed == null
+
+        fun primaryFields(suppressed: Int): Map<String, Any?> =
             mapOf(
                 "subId" to dataSubId,
                 "name" to current.title,
@@ -847,22 +886,36 @@ class MonitorService : Service() {
                 "speedKbps" to speed,
                 "qualityScore" to assessment.score,
                 "verdict" to verdict.name.lowercase(),
-                "badSamples" to badSamples,
+                "badSamples" to primaryBadSamples,
                 "badSampleAccepted" to (assessment.needsRapidRecheck && acceptBadSample),
                 "wakeToCycleStartMs" to wakeToCycleStartMs,
                 "latencyProbeElapsedMs" to latencyProbeElapsedMs,
                 "speedProbeElapsedMs" to speedProbeElapsedMs,
+                "latencyProbeFailed" to latencyProbeFailed,
+                "speedProbeFailed" to speedProbeFailed,
+                "connectivityProbeFailed" to latencyOutcome.allEndpointsFailed,
                 "radioIntelligencePenalty" to sample.radioPenalty,
                 "radioCapacityScore" to sample.radioCapacityScore,
                 "radioConfidence" to sample.radioConfidence,
                 "servingCellChanges2m" to currentIntelligence.recentServingCellChanges,
-                "cycleElapsedMs" to (SystemClock.elapsedRealtime() - cycleStartedAtElapsed),
-                "wakeToPrimaryResultMs" to
-                    wakeStartedAtElapsed?.let {
-                        (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L)
-                    },
-            ) + radioLogFields("radio", current.radio),
-        )
+                "suppressedSinceLastEntry" to suppressed,
+            ) + radioLogFields("radio", current.radio)
+
+        fun logPrimaryResult(suppressed: Int) {
+            DiagnosticLog.info(
+                this,
+                "primary_quality_result",
+                "現在のデータSIMを先行判定",
+                primaryFields(suppressed) +
+                    mapOf(
+                        "cycleElapsedMs" to (primaryResultAt - cycleStartedAtElapsed),
+                        "wakeToPrimaryResultMs" to
+                            wakeStartedAtElapsed?.let { (primaryResultAt - it).coerceAtLeast(0L) },
+                    ),
+            )
+        }
+        // 異常時や起床直後は候補の測定を待たず、現在SIMの結果を先に残す。
+        if (!steadyPrimary) logPrimaryResult(0)
         if (wakeStartedAtElapsed != null)
             scheduleNext(WAKE_FOLLOW_UP_DELAY_MS, forceDeepProbe = true)
 
@@ -892,6 +945,7 @@ class MonitorService : Service() {
         val millisSinceSwitch = (System.currentTimeMillis() - prefs.lastSwitchAt).coerceAtLeast(0L)
         val directCandidateUnavailable =
             candidateProbe != null && candidateProbe.connectivityUnavailable()
+        val candidateMeasured = candidateProbe != null && !directCandidateUnavailable
         val quotaTrialEligible =
             alternate != null &&
                 AutoSwitchDecider.shouldTryQuotaBalance(
@@ -912,59 +966,64 @@ class MonitorService : Service() {
                     candidateProbe,
                     quotaAdvantage = quotaTrialEligible,
                 )
-        DiagnosticLog.info(
-            this,
-            "quality_result",
-            "通信品質を判定",
-            mapOf(
-                "subId" to dataSubId,
-                "name" to current.title,
-                "serviceStateKnown" to current.serviceStateKnown,
-                "inService" to current.inService,
-                "signalLevel" to current.signalLevel,
-                "dbm" to current.dbm,
-                "validated" to validated,
-                "latencyMs" to latency,
-                "latencyThresholdMs" to config.latencyThresholdMs,
-                "speedKbps" to speed,
-                "speedThresholdKbps" to config.speedThresholdKbps,
-                "weakSignalDbm" to config.weakSignalDbm,
-                "verdict" to verdict.name.lowercase(),
-                "qualityScore" to assessment.score,
-                "qualityReasons" to assessment.reasons.joinToString(", "),
-                "badSamples" to badSamples,
-                "badSampleAccepted" to (assessment.needsRapidRecheck && acceptBadSample),
-                "requiredBadSamples" to config.consecutiveFailures,
-                "alternateSubId" to alternate?.subId,
-                "alternateName" to alternate?.title,
-                "alternateDbm" to alternate?.dbm,
-                "alternateSignalLevel" to alternate?.signalLevel,
-                "alternateValidated" to candidateProbe?.validated,
-                "alternateLatencyMs" to candidateProbe?.latencyMs,
-                "alternateSpeedKbps" to candidateProbe?.speedKbps,
-                "alternateScore" to candidateAssessment?.score,
-                "radioIntelligencePenalty" to sample.radioPenalty,
-                "radioCapacityScore" to sample.radioCapacityScore,
-                "radioConfidence" to sample.radioConfidence,
-                "servingCellChanges2m" to currentIntelligence.recentServingCellChanges,
-                "alternateRadioIntelligencePenalty" to candidateProbe?.radioPenalty,
-                "alternateRadioCapacityScore" to candidateProbe?.radioCapacityScore,
-                "alternateRadioConfidence" to candidateProbe?.radioConfidence,
-                "candidatePreferred" to candidatePreferred,
-                "quotaAdvantage" to quotaAdvantage,
-                "quotaTrialEligible" to quotaTrialEligible,
-                "currentRemainingBytes" to usageStates[current.subId]?.remainingBytes,
-                "alternateRemainingBytes" to
-                    alternate?.let { usageStates[it.subId]?.remainingBytes },
-                "wakeToCycleStartMs" to wakeToCycleStartMs,
-                "latencyProbeElapsedMs" to latencyProbeElapsedMs,
-                "speedProbeElapsedMs" to speedProbeElapsedMs,
-                "alternateProbeElapsedMs" to alternateProbeElapsedMs,
-                "cycleElapsedMs" to (SystemClock.elapsedRealtime() - cycleStartedAtElapsed),
-            ) +
-                radioLogFields("radio", current.radio) +
-                radioLogFields("alternateRadio", alternate?.radio),
-        )
+        val isSteadyGood = steadyPrimary && !candidatePreferred && !quotaTrialEligible
+        val qualityLogDecision =
+            if (isSteadyGood) {
+                val steadyKey =
+                    listOf(
+                            dataSubId,
+                            validated,
+                            current.dbm?.div(5),
+                            current.networkType,
+                            alternate?.subId,
+                            alternate?.dbm?.div(5),
+                        )
+                        .joinToString("|")
+                steadyQualityLogGate.evaluate(steadyKey, nowElapsed)
+            } else LogGateDecision(true)
+        if (qualityLogDecision.shouldLog) {
+            val suppressed = qualityLogDecision.suppressedSinceLastEntry
+            if (steadyPrimary) logPrimaryResult(suppressed)
+            DiagnosticLog.info(
+                this,
+                "quality_result",
+                "通信品質を判定",
+                primaryFields(suppressed) +
+                    mapOf(
+                        "serviceStateKnown" to current.serviceStateKnown,
+                        "inService" to current.inService,
+                        "signalLevel" to current.signalLevel,
+                        "latencyThresholdMs" to config.latencyThresholdMs,
+                        "speedThresholdKbps" to config.speedThresholdKbps,
+                        "weakSignalDbm" to config.weakSignalDbm,
+                        "qualityReasons" to assessment.reasons.joinToString(", "),
+                        "requiredBadSamples" to config.consecutiveFailures,
+                        "alternateSubId" to alternate?.subId,
+                        "alternateName" to alternate?.title,
+                        "alternateDbm" to alternate?.dbm,
+                        "alternateSignalLevel" to alternate?.signalLevel,
+                        "alternateValidated" to candidateProbe?.validated,
+                        "alternateLatencyMs" to candidateProbe?.latencyMs,
+                        "alternateSpeedKbps" to candidateProbe?.speedKbps,
+                        "alternateMeasured" to candidateMeasured,
+                        "alternateScore" to
+                            if (candidateMeasured) candidateAssessment?.score else null,
+                        "alternateRadioIntelligencePenalty" to candidateProbe?.radioPenalty,
+                        "alternateRadioCapacityScore" to candidateProbe?.radioCapacityScore,
+                        "alternateRadioConfidence" to candidateProbe?.radioConfidence,
+                        "candidatePreferred" to candidatePreferred,
+                        "quotaAdvantage" to quotaAdvantage,
+                        "quotaTrialEligible" to quotaTrialEligible,
+                        "currentRemainingBytes" to usageStates[current.subId]?.remainingBytes,
+                        "alternateRemainingBytes" to
+                            alternate?.let { usageStates[it.subId]?.remainingBytes },
+                        "alternateProbeElapsedMs" to alternateProbeElapsedMs,
+                        "cycleElapsedMs" to (SystemClock.elapsedRealtime() - cycleStartedAtElapsed),
+                    ) +
+                    radioLogFields("alternateRadio", alternate?.radio),
+            )
+        }
+        if (cycleInterrupted()) return
 
         val nowMs = System.currentTimeMillis()
         val configuredCooldownMs = config.cooldownMinutes * 60_000L
@@ -1005,7 +1064,6 @@ class MonitorService : Service() {
                 (connectivityTrialNeeded || quotaTrialEligible)
         if (shouldTrialCompare) {
             // 通信を伴う一時切替の前に現在SIMの速度が未測定なら実測し、健全なら切替自体を中止する
-            var proceedWithTrial = true
             if (
                 connectivityTrialNeeded &&
                     !assessment.connectivityFailure &&
@@ -1015,6 +1073,7 @@ class MonitorService : Service() {
             ) {
                 lastSpeedProbeAtElapsed = SystemClock.elapsedRealtime()
                 val preTrialSpeed = speedProbe(cellularNetwork, allowDefaultFallback = true)
+                if (cycleInterrupted()) return
                 sample =
                     sample.copy(
                         speedKbps = preTrialSpeed,
@@ -1030,7 +1089,6 @@ class MonitorService : Service() {
                         consecutiveThresholdReached = true,
                     )
                 ) {
-                    proceedWithTrial = false
                     badSamples = 0
                     DiagnosticLog.info(
                         this,
@@ -1051,63 +1109,60 @@ class MonitorService : Service() {
                     return
                 }
             }
-            if (proceedWithTrial) {
-                controlState.recordTrialStarted(
-                    candidateSubId = alternate.subId,
-                    nowMs = System.currentTimeMillis(),
-                    candidateDbm = alternate.dbm,
-                    isQuotaTrial = isQuotaTrial,
+            controlState.recordTrialStarted(
+                candidateSubId = alternate.subId,
+                nowMs = System.currentTimeMillis(),
+                candidateDbm = alternate.dbm,
+                isQuotaTrial = isQuotaTrial,
+            )
+            val result =
+                compareByTemporaryDataSwitch(
+                    current,
+                    alternate,
+                    sample,
+                    assessment,
+                    config,
+                    lines,
+                    quotaAdvantage = quotaTrialEligible,
+                    reason =
+                        if (connectivityTrialNeeded) {
+                            COMPARISON_REASON_QUALITY_RECOVERY
+                        } else {
+                            COMPARISON_REASON_QUOTA_BALANCE
+                        },
                 )
-                val result =
-                    compareByTemporaryDataSwitch(
-                        current,
-                        alternate,
-                        sample,
-                        assessment,
-                        config,
-                        lines,
-                        quotaAdvantage = quotaTrialEligible,
-                        reason =
-                            if (connectivityTrialNeeded) {
-                                COMPARISON_REASON_QUALITY_RECOVERY
-                            } else {
-                                COMPARISON_REASON_QUOTA_BALANCE
-                            },
+            badSamples = 0
+            when (result) {
+                ComparisonResult.KEPT -> {
+                    controlState.recordAutoSwitch(System.currentTimeMillis(), alternate.subId)
+                    finishCycle("${current.title} → ${alternate.title} · 比較測定で優位", config)
+                }
+                ComparisonResult.REVERTED,
+                ComparisonResult.ABORTED_SETTLE_TIMEOUT -> {
+                    val timedOut = result == ComparisonResult.ABORTED_SETTLE_TIMEOUT
+                    controlState.recordTrialFailure(
+                        candidateSubId = alternate.subId,
+                        nowMs = System.currentTimeMillis(),
+                        candidateDbm = alternate.dbm,
+                        isQuotaTrial = isQuotaTrial,
+                        settleTimeout = timedOut,
                     )
-                when (result) {
-                    ComparisonResult.KEPT -> {
-                        badSamples = 0
-                        controlState.recordAutoSwitch(System.currentTimeMillis(), alternate.subId)
-                        finishCycle("${current.title} → ${alternate.title} · 比較測定で優位", config)
-                        return
-                    }
-                    ComparisonResult.REVERTED -> {
-                        badSamples = 0
-                        controlState.recordTrialFailure(
-                            candidateSubId = alternate.subId,
-                            nowMs = System.currentTimeMillis(),
-                            candidateDbm = alternate.dbm,
-                            isQuotaTrial = isQuotaTrial,
-                        )
-                        finishCycle(
-                            "${current.title}を維持 · ${alternate.title}の比較結果が優位ではありません",
-                            config,
-                        )
-                        return
-                    }
-                    ComparisonResult.ABORTED -> {
-                        badSamples = 0
-                        controlState.recordTrialFailure(
-                            candidateSubId = alternate.subId,
-                            nowMs = System.currentTimeMillis(),
-                            candidateDbm = alternate.dbm,
-                            isQuotaTrial = isQuotaTrial,
-                        )
-                        finishCycle("${current.title}を維持 · ${alternate.title}の比較測定を完了できません", config)
-                        return
-                    }
+                    finishCycle(
+                        if (timedOut) "${alternate.title}の回線切替が時間切れ · 比較測定を中断"
+                        else "${current.title}を維持 · ${alternate.title}の比較結果が優位ではありません",
+                        config,
+                    )
+                }
+                ComparisonResult.ABORTED_ENVIRONMENTAL -> {
+                    controlState.cancelTrialWithoutPenalty(alternate.subId)
+                    finishCycle(
+                        if (powerManager.isInteractive) "切替操作または通信環境の変化により比較測定を中断"
+                        else "スリープ中 · 比較測定を中断して監視を一時停止",
+                        config,
+                    )
                 }
             }
+            return
         }
         val connectivityFallback =
             assessment.connectivityFailure &&
@@ -1146,6 +1201,7 @@ class MonitorService : Service() {
             append(
                 when {
                     latency != null -> "${latency}ms"
+                    latencyProbeFailed -> "疎通確認失敗"
                     speed != null -> "遅延測定保留"
                     validated -> "疎通確認済み · 測定保留"
                     else -> "通信未検証"
@@ -1157,7 +1213,11 @@ class MonitorService : Service() {
                 append(
                     " · ${if (verdict == QualityVerdict.DEGRADED) "品質低下" else "低品質"} $badSamples/${config.consecutiveFailures}",
                 )
-            candidateAssessment?.let { append(" · ${alternate?.title} score ${it.score}") }
+            if (candidateMeasured && candidateAssessment != null) {
+                append(" · ${alternate.title} score ${candidateAssessment.score}")
+            } else if (alternate?.dbm != null) {
+                append(" · ${alternate.title} ${alternate.dbm}dBm")
+            }
             if (verdict == QualityVerdict.INCONCLUSIVE) append(" · 次回再測定")
             if (bad && alternate == null) append(" · 利用可能な切替先なし")
             if (
@@ -1384,88 +1444,182 @@ class MonitorService : Service() {
             ?.first
     }
 
-    private fun latencyProbe(network: Network, allowDefaultFallback: Boolean): Long? {
-        val endpoint = LATENCY_URLS[latencyEndpointIndex++ % LATENCY_URLS.size]
-        val url = URL(endpoint)
-        val nowElapsed = SystemClock.elapsedRealtime()
-        if (nowElapsed >= boundNetworkProbeRetryAfterElapsed) {
-            val bound = latencyAttempt { network.openConnection(url) as HttpURLConnection }
-            if (bound.isSuccess) {
-                boundNetworkProbeRetryAfterElapsed = 0L
-                return bound.getOrNull()
-            }
-            boundNetworkProbeRetryAfterElapsed = nowElapsed + BOUND_PROBE_RETRY_BACKOFF_MS
-            if (allowDefaultFallback) {
-                Log.i(TAG, "direct probe unavailable on $network; using the app default route")
-                DiagnosticLog.warn(
-                    this,
-                    "probe_fallback",
-                    "SIM固定の遅延測定に失敗し、既定経路で再試行",
-                    error = bound.exceptionOrNull(),
-                )
-            }
-        }
-        if (!allowDefaultFallback) return null
-        val result = latencyAttempt { url.openConnection() as HttpURLConnection }
-        if (result.isSuccess) return result.getOrNull()
-        val failure = result.exceptionOrNull()
-        Log.w(TAG, "latency probe failed: ${failure?.message}", failure)
-        DiagnosticLog.warn(
-            this,
-            "latency_unavailable",
-            "遅延測定先が応答しませんでした · 次回は別の測定先を使用",
-            mapOf("endpointIndex" to ((latencyEndpointIndex - 1) % LATENCY_URLS.size)),
-            failure,
-        )
-        return null
+    private data class LatencyProbeOutcome(val latencyMs: Long?, val allEndpointsFailed: Boolean)
+
+    private fun isVpnActive(): Boolean =
+        connectivity.activeNetwork
+            ?.let(connectivity::getNetworkCapabilities)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+
+    private fun cancelActiveProbe() {
+        activeProbeConnection.getAndSet(null)?.cancel()
+        probeRunner.cancelActive()
     }
 
-    private fun latencyAttempt(open: () -> HttpURLConnection): Result<Long> = runCatching {
-        val started = System.nanoTime()
-        val connection = open()
-        activeProbeConnection.set(connection)
+    /** タイムアウトした処理が遅れて戻っても、次の測定の接続には触れない。 */
+    private inner class ProbeConnection {
+        private val current = AtomicReference<HttpURLConnection?>(null)
+        @Volatile private var cancelled = false
+
+        @Synchronized
+        fun cancel() {
+            cancelled = true
+            val connection = current.getAndSet(null) ?: return
+            // 名前解決中の切断処理が待たされても、監視スレッドと画面消灯処理を止めない。
+            disconnectWorker.execute { runCatching { connection.disconnect() } }
+        }
+
+        fun checkActive() {
+            if (cancelled || cycleInterrupted() || Thread.currentThread().isInterrupted)
+                throw CancellationException("プローブを中断しました")
+        }
+
+        fun attempt(
+            url: URL,
+            network: Network?,
+            timeoutMs: Int,
+            measure: (HttpURLConnection) -> Long,
+        ): Long {
+            checkActive()
+            val connection =
+                (network?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+            current.set(connection)
+            try {
+                checkActive()
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = timeoutMs
+                connection.readTimeout = timeoutMs
+                connection.useCaches = false
+                return measure(connection)
+            } finally {
+                if (current.compareAndSet(connection, null)) connection.disconnect()
+            }
+        }
+    }
+
+    /** ログのファイルロックや圧縮処理で測定期限を超えないよう、書き込みだけを別スレッドに渡す。 */
+    private fun logProbeWarning(
+        event: String,
+        message: String,
+        fields: Map<String, Any?>,
+        error: Throwable,
+    ) {
         try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = PROBE_TIMEOUT_MS
-            connection.readTimeout = PROBE_TIMEOUT_MS
-            connection.useCaches = false
-            connection.connect()
-            connection.responseCode
-            ((System.nanoTime() - started) / 1_000_000.0).roundToLong()
-        } finally {
-            activeProbeConnection.compareAndSet(connection, null)
-            connection.disconnect()
+            probeLogWorker.execute { DiagnosticLog.warn(this, event, message, fields, error) }
+        } catch (_: RejectedExecutionException) {
+            // サービス終了と重なった場合も、最後の失敗理由を残す。
+            DiagnosticLog.warn(this, event, message, fields, error)
         }
     }
 
-    private fun speedProbe(network: Network, allowDefaultFallback: Boolean): Long? {
-        val url = URL(SPEED_URL)
-        val nowElapsed = SystemClock.elapsedRealtime()
-        if (nowElapsed >= boundNetworkProbeRetryAfterElapsed) {
-            val bound = speedAttempt { network.openConnection(url) as HttpURLConnection }
-            if (bound.isSuccess) {
-                boundNetworkProbeRetryAfterElapsed = 0L
-                return bound.getOrNull()
+    /** SIM固定と既定経路の両方を同じ期限内で試し、名前解決も待ち時間に含める。 */
+    private fun runHttpProbe(
+        network: Network,
+        url: URL,
+        allowDefaultFallback: Boolean,
+        wallTimeoutMs: Long,
+        socketTimeoutMs: Int,
+        measure: (HttpURLConnection) -> Long,
+    ): Result<Long> {
+        val deadline = SystemClock.elapsedRealtime() + wallTimeoutMs
+        val probe = ProbeConnection()
+        activeProbeConnection.set(probe)
+        return try {
+            probeRunner.run(wallTimeoutMs, onTimeout = probe::cancel) {
+                if (!allowDefaultFallback || !isVpnActive()) {
+                    try {
+                        return@run probe.attempt(url, network, socketTimeoutMs, measure)
+                    } catch (error: Exception) {
+                        probe.checkActive()
+                        if (
+                            !allowDefaultFallback ||
+                                (error !is IOException && error !is SecurityException) ||
+                                generateSequence<Throwable>(error) { it.cause }
+                                    .any { it is UnknownHostException } ||
+                                deadline - SystemClock.elapsedRealtime() < MIN_DEFAULT_FALLBACK_MS
+                        )
+                            throw error
+                        logProbeWarning(
+                            "probe_fallback",
+                            "SIM固定の測定に失敗し、既定経路で再試行",
+                            mapOf("host" to url.host),
+                            error,
+                        )
+                    }
+                }
+                probe.attempt(url, null, socketTimeoutMs, measure)
             }
-            boundNetworkProbeRetryAfterElapsed = nowElapsed + BOUND_PROBE_RETRY_BACKOFF_MS
-            if (allowDefaultFallback) {
-                Log.i(
-                    TAG,
-                    "direct speed probe unavailable on $network; using the app default route",
-                )
-                DiagnosticLog.warn(
-                    this,
-                    "probe_fallback",
-                    "SIM固定の速度測定に失敗し、既定経路で再試行",
-                    error = bound.exceptionOrNull(),
-                )
-            }
+        } finally {
+            activeProbeConnection.compareAndSet(probe, null)
         }
-        if (!allowDefaultFallback) return null
-        return speedAttempt { url.openConnection() as HttpURLConnection }
-            .onFailure { Log.w(TAG, "default-route speed probe failed: ${it.message}", it) }
-            .getOrNull()
     }
+
+    private fun latencyProbe(
+        network: Network,
+        allowDefaultFallback: Boolean,
+        maxWallTimeoutMs: Long = PROBE_TIMEOUT_MS.toLong(),
+        verifySecondEndpointOnFailure: Boolean = false,
+    ): LatencyProbeOutcome {
+        fun measureNext(timeoutMs: Long): Result<Long> {
+            val index = latencyEndpointIndex
+            latencyEndpointIndex = (index + 1) % LATENCY_URLS.size
+            return runHttpProbe(
+                    network,
+                    URL(LATENCY_URLS[index]),
+                    allowDefaultFallback,
+                    timeoutMs,
+                    PROBE_TIMEOUT_MS,
+                ) { connection ->
+                    val started = System.nanoTime()
+                    connection.connect()
+                    connection.responseCode
+                    ((System.nanoTime() - started) / 1_000_000.0).roundToLong()
+                }
+                .onFailure { error ->
+                    if (error !is CancellationException) {
+                        logProbeWarning(
+                            "latency_unavailable",
+                            "遅延測定先が応答しませんでした",
+                            mapOf("endpointIndex" to index, "timeoutMs" to timeoutMs),
+                            error,
+                        )
+                    }
+                }
+        }
+
+        val first = measureNext(maxWallTimeoutMs)
+        if (
+            first.isSuccess ||
+                !verifySecondEndpointOnFailure ||
+                cycleInterrupted() ||
+                first.exceptionOrNull() is CancellationException
+        )
+            return LatencyProbeOutcome(first.getOrNull(), allEndpointsFailed = false)
+
+        val second = measureNext(SECOND_ENDPOINT_PROBE_TIMEOUT_MS)
+        // 実行枠の不足や画面消灯は、測定先の障害として数えない。
+        val bothFailed =
+            listOf(first, second).all {
+                val error = it.exceptionOrNull()
+                error != null &&
+                    error !is RejectedExecutionException &&
+                    error !is CancellationException &&
+                    error !is InterruptedException
+            }
+        return LatencyProbeOutcome(second.getOrNull(), allEndpointsFailed = bothFailed)
+    }
+
+    private fun speedProbe(network: Network, allowDefaultFallback: Boolean): Long? =
+        runHttpProbe(
+                network,
+                URL(SPEED_URL),
+                allowDefaultFallback,
+                SPEED_WALL_TIMEOUT_MS,
+                SPEED_TIMEOUT_MS,
+                ::speedAttempt,
+            )
+            .onFailure { Log.w(TAG, "速度測定に失敗しました", it) }
+            .getOrNull()
 
     private fun probeAlternate(line: SimLine, config: MonitorConfig): QualitySample {
         alternateProbeCache[line.subId]
@@ -1480,11 +1634,20 @@ class MonitorService : Service() {
             if (SystemClock.elapsedRealtime() < directAlternateRetryAfterElapsed) null
             else requestCellularNetwork(line.subId)
         val network = requested?.network
-        val caps = network?.let(connectivity::getNetworkCapabilities)
-        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        val latency = network?.let { latencyProbe(it, allowDefaultFallback = false) }
-        val speed = network?.let { speedProbe(it, allowDefaultFallback = false) }
-        requested?.release()
+        val validated: Boolean
+        val latency: Long?
+        val speed: Long?
+        try {
+            val caps = network?.let(connectivity::getNetworkCapabilities)
+            validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            latency = network?.let { latencyProbe(it, allowDefaultFallback = false).latencyMs }
+            speed =
+                if (network != null && latency != null && powerManager.isInteractive)
+                    speedProbe(network, allowDefaultFallback = false)
+                else null
+        } finally {
+            requested?.release()
+        }
         val intelligence =
             RadioIntelligence.assess(
                 line.radio,
@@ -1506,6 +1669,8 @@ class MonitorService : Service() {
                     intelligence.capacityScore.takeIf { intelligence.confidence > 0 },
                 radioConfidence = intelligence.confidence,
                 radioReasons = intelligence.reasons,
+                latencyProbeFailed = network != null && latency == null,
+                speedProbeFailed = latency != null && speed == null,
             )
         alternateProbeCache[line.subId] = TimedQualitySample(sample, System.currentTimeMillis())
         DiagnosticLog.info(
@@ -1521,7 +1686,8 @@ class MonitorService : Service() {
                 "validated" to validated,
                 "latencyMs" to latency,
                 "speedKbps" to speed,
-                "score" to AutoSwitchDecider.assess(sample, config).score,
+                "score" to
+                    if (network != null) AutoSwitchDecider.assess(sample, config).score else null,
                 "radioIntelligencePenalty" to intelligence.penalty,
                 "radioCapacityScore" to intelligence.capacityScore,
                 "radioConfidence" to intelligence.confidence,
@@ -1529,6 +1695,25 @@ class MonitorService : Service() {
             ) + radioLogFields("radio", line.radio),
         )
         return sample
+    }
+
+    @Synchronized
+    private fun resetDirectAlternateFailures() {
+        consecutiveDirectAlternateFailures = 0
+        directAlternateRetryAfterElapsed = 0L
+    }
+
+    @Synchronized
+    private fun recordDirectAlternateFailure() {
+        consecutiveDirectAlternateFailures =
+            (consecutiveDirectAlternateFailures + 1).coerceAtMost(3)
+        val delayMs =
+            when (consecutiveDirectAlternateFailures) {
+                1 -> 30L * 60_000L
+                2 -> 2L * 60L * 60_000L
+                else -> 6L * 60L * 60_000L
+            }
+        directAlternateRetryAfterElapsed = SystemClock.elapsedRealtime() + delayMs
     }
 
     private fun requestCellularNetwork(subId: Int): RequestedNetwork? {
@@ -1555,21 +1740,21 @@ class MonitorService : Service() {
             connectivity.requestNetwork(request, callback, ALTERNATE_REQUEST_TIMEOUT_MS.toInt())
             latch.await(ALTERNATE_REQUEST_TIMEOUT_MS + 1_000, TimeUnit.MILLISECONDS)
             network?.let {
-                directAlternateRetryAfterElapsed = 0L
+                resetDirectAlternateFailures()
                 RequestedNetwork(it) {
                     runCatching { connectivity.unregisterNetworkCallback(callback) }
                 }
             }
                 ?: run {
-                    // DSDS端末で非データSIMの専用PDNが取得できない場合は一定時間再試行を抑える
-                    directAlternateRetryAfterElapsed =
-                        SystemClock.elapsedRealtime() + DIRECT_ALTERNATE_RETRY_BACKOFF_MS
+                    recordDirectAlternateFailure()
                     runCatching { connectivity.unregisterNetworkCallback(callback) }
                     null
                 }
         }
             .onFailure {
                 runCatching { connectivity.unregisterNetworkCallback(callback) }
+                if (it is InterruptedException) Thread.currentThread().interrupt()
+                else recordDirectAlternateFailure()
                 DiagnosticLog.warn(
                     this,
                     "alternate_probe_unavailable",
@@ -1610,23 +1795,92 @@ class MonitorService : Service() {
                 "reason" to reason,
             ),
         )
-        val switched = setDefaultWithAudit(SimRole.DATA, candidate.subId, "comparison_probe", lines)
-        if (switched.isFailure) return ComparisonResult.ABORTED
-
         val settleTimeoutMs =
             MonitorTiming.comparisonSettleTimeoutMs(
                 qualityRecovery = reason == COMPARISON_REASON_QUALITY_RECOVERY,
+                currentConnectivityFailure = currentAssessment.connectivityFailure,
             )
+        var candidateObservedAsDefault = false
+
+        fun revertIfStillOnCandidate() {
+            if (SubscriptionManager.getDefaultDataSubscriptionId() != candidate.subId) return
+            setDefaultWithAudit(SimRole.DATA, current.subId, "comparison_revert", lines).onSuccess {
+                // 一時切替の復帰には反映猶予だけを設け、通常の切替間隔で再試行を妨げない。
+                comparisonRevertGraceUntilElapsed =
+                    SystemClock.elapsedRealtime() + NETWORK_SETTLE_GRACE_MS
+            }
+        }
+
+        fun environmentalReason(
+            defaultDataSubId: Int = SubscriptionManager.getDefaultDataSubscriptionId(),
+        ): String? =
+            when {
+                !powerManager.isInteractive ||
+                    (lastWakeAtElapsed.get() ?: 0L) >= comparisonStartedAt -> "screen_off"
+                isWifiActive() -> "wifi_active"
+                defaultDataSubId != candidate.subId &&
+                    (candidateObservedAsDefault ||
+                        (defaultDataSubId != current.subId &&
+                            SubscriptionManager.isValidSubscriptionId(defaultDataSubId))) ->
+                    "external_revert"
+                else -> null
+            }
+
+        fun abort(stage: String, abortReason: String): ComparisonResult {
+            // 復帰コマンドで上書きされる前の既定SIMと回線状態を残す。
+            val durationMs = SystemClock.elapsedRealtime() - comparisonStartedAt
+            val defaultDataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+            val activeDataSubId = SubscriptionManager.getActiveDataSubscriptionId()
+            val cellular = findCellularNetwork(candidate.subId)
+            val caps = cellular?.let(connectivity::getNetworkCapabilities)
+            val timedOut = abortReason == "network_settle_timeout"
+            val vpnActive = isVpnActive()
+            if (stage != "switch_command" && abortReason != "external_revert") {
+                revertIfStillOnCandidate()
+            }
+            DiagnosticLog.warn(
+                this,
+                "comparison_trial_aborted",
+                if (timedOut) "回線の反映待ちが時間切れになり比較測定を中断"
+                else "切替または監視環境の都合で比較測定を中断 · 候補SIMの失敗には加算しません",
+                mapOf(
+                    "fromSubId" to current.subId,
+                    "toSubId" to candidate.subId,
+                    "stage" to stage,
+                    "reason" to reason,
+                    "abortReason" to abortReason,
+                    "candidateObservedAsDefault" to
+                        (candidateObservedAsDefault || defaultDataSubId == candidate.subId),
+                    "defaultDataSubId" to defaultDataSubId,
+                    "activeDataSubId" to activeDataSubId,
+                    "cellularFound" to (cellular != null),
+                    "validated" to
+                        (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+                    "vpnActive" to vpnActive,
+                    "settleTimeoutMs" to settleTimeoutMs,
+                    "durationMs" to durationMs,
+                ),
+            )
+            return if (timedOut) ComparisonResult.ABORTED_SETTLE_TIMEOUT
+            else ComparisonResult.ABORTED_ENVIRONMENTAL
+        }
+
+        environmentalReason()?.let {
+            return abort("switch_command", it)
+        }
+        val switched = setDefaultWithAudit(SimRole.DATA, candidate.subId, "comparison_probe", lines)
+        if (switched.isFailure) return abort("switch_command", "switch_command_failed")
+
         val deadline = SystemClock.elapsedRealtime() + settleTimeoutMs
         var network: Network? = null
         var settleLatencyMs: Long? = null
-        var candidateObservedAsDefault = false
-        var externallyReverted = false
-        var lastUnvalidatedProbeAt = 0L
-        while (powerManager.isInteractive && SystemClock.elapsedRealtime() < deadline) {
-            if (isWifiActive()) break
-            val activeDataSub = SubscriptionManager.getDefaultDataSubscriptionId()
-            if (activeDataSub == candidate.subId) {
+        var lastUnvalidatedProbeAt = comparisonStartedAt
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val defaultDataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+            environmentalReason(defaultDataSubId)?.let {
+                return abort("network_settle", it)
+            }
+            if (defaultDataSubId == candidate.subId) {
                 candidateObservedAsDefault = true
                 val found = findCellularNetwork(candidate.subId)
                 val caps = found?.let(connectivity::getNetworkCapabilities)
@@ -1634,104 +1888,49 @@ class MonitorService : Service() {
                     network = found
                     break
                 }
-                // OSのVALIDATED反映が遅い環境でも、セルラー経路が見えて3秒経過していれば実測疎通で即確認する
+                // OSの検証が遅いときは、残り時間内に収まる単一の測定先で疎通を確認する。
                 val nowElapsed = SystemClock.elapsedRealtime()
+                val remainingMs = deadline - nowElapsed
                 if (
                     found != null &&
-                        nowElapsed - comparisonStartedAt >= SETTLE_ACTIVE_PROBE_DELAY_MS &&
+                        remainingMs >= MIN_SETTLE_PROBE_REMAINING_MS &&
                         nowElapsed - lastUnvalidatedProbeAt >= SETTLE_ACTIVE_PROBE_DELAY_MS
                 ) {
                     lastUnvalidatedProbeAt = nowElapsed
-                    val probeLatency = latencyProbe(found, allowDefaultFallback = true)
+                    val probeLatency =
+                        latencyProbe(
+                                found,
+                                allowDefaultFallback = true,
+                                maxWallTimeoutMs = minOf(SETTLE_PROBE_TIMEOUT_MS, remainingMs),
+                                verifySecondEndpointOnFailure = false,
+                            )
+                            .latencyMs
                     if (probeLatency != null) {
                         network = found
                         settleLatencyMs = probeLatency
                         break
                     }
+                    continue
                 }
-            } else if (
-                candidateObservedAsDefault ||
-                    SystemClock.elapsedRealtime() - comparisonStartedAt >=
-                        SETTLE_EXTERNAL_REVERT_GRACE_MS
-            ) {
-                // ユーザーまたはOS側が比較中に別のSIMへ戻した場合はタイムアウトまで待たず即中断する
-                externallyReverted = true
-                break
             }
-            Thread.sleep(300)
+            val sleepMs = minOf(300L, deadline - SystemClock.elapsedRealtime())
+            if (sleepMs > 0L) Thread.sleep(sleepMs)
         }
 
-        if (!powerManager.isInteractive || isWifiActive() || network == null) {
-            if (SubscriptionManager.getDefaultDataSubscriptionId() != current.subId) {
-                setDefaultWithAudit(
-                        SimRole.DATA,
-                        current.subId,
-                        "comparison_revert",
-                        sims.refresh(),
-                    )
-                    .onSuccess { markSwitchSettling() }
-            }
-            DiagnosticLog.warn(
-                this,
-                "comparison_trial_aborted",
-                "比較測定を中断して元のSIMへ復帰",
-                mapOf(
-                    "stage" to if (externallyReverted) "external_revert" else "network_settle",
-                    "reason" to reason,
-                    "settleTimeoutMs" to settleTimeoutMs,
-                    "durationMs" to (SystemClock.elapsedRealtime() - comparisonStartedAt),
-                ),
-            )
-            return ComparisonResult.ABORTED
+        environmentalReason()?.let {
+            return abort("network_settle", it)
         }
-
+        if (network == null) return abort("network_settle", "network_settle_timeout")
         val refreshedCandidate =
             sims.refresh().firstOrNull { it.subId == candidate.subId } ?: candidate
-        val latency = settleLatencyMs ?: latencyProbe(network, allowDefaultFallback = true)
-        if (!powerManager.isInteractive || isWifiActive()) {
-            if (SubscriptionManager.getDefaultDataSubscriptionId() != current.subId) {
-                setDefaultWithAudit(
-                        SimRole.DATA,
-                        current.subId,
-                        "comparison_revert",
-                        sims.refresh(),
-                    )
-                    .onSuccess { markSwitchSettling() }
-            }
-            DiagnosticLog.warn(
-                this,
-                "comparison_trial_aborted",
-                "比較測定を中断して元のSIMへ復帰",
-                mapOf(
-                    "stage" to "latency_probe",
-                    "reason" to reason,
-                    "durationMs" to (SystemClock.elapsedRealtime() - comparisonStartedAt),
-                ),
-            )
-            return ComparisonResult.ABORTED
+        val latency =
+            settleLatencyMs ?: latencyProbe(network, allowDefaultFallback = true).latencyMs
+        environmentalReason()?.let {
+            return abort("latency_probe", it)
         }
-        val speed = speedProbe(network, allowDefaultFallback = true)
-        if (!powerManager.isInteractive || isWifiActive()) {
-            if (SubscriptionManager.getDefaultDataSubscriptionId() != current.subId) {
-                setDefaultWithAudit(
-                        SimRole.DATA,
-                        current.subId,
-                        "comparison_revert",
-                        sims.refresh(),
-                    )
-                    .onSuccess { markSwitchSettling() }
-            }
-            DiagnosticLog.warn(
-                this,
-                "comparison_trial_aborted",
-                "比較測定を中断して元のSIMへ復帰",
-                mapOf(
-                    "stage" to "speed_probe",
-                    "reason" to reason,
-                    "durationMs" to (SystemClock.elapsedRealtime() - comparisonStartedAt),
-                ),
-            )
-            return ComparisonResult.ABORTED
+        val speed = if (latency != null) speedProbe(network, allowDefaultFallback = true) else null
+        environmentalReason()?.let {
+            return abort("speed_probe", it)
         }
         val candidateIntelligence =
             RadioIntelligence.assess(
@@ -1757,19 +1956,23 @@ class MonitorService : Service() {
                 radioConfidence = candidateIntelligence.confidence,
                 radioReasons = candidateIntelligence.reasons,
                 latencyProbeFailed = latency == null,
-                speedProbeFailed = speed == null,
+                speedProbeFailed = latency != null && speed == null,
             )
         val candidateAssessment = AutoSwitchDecider.assess(candidateSample, config)
-        alternateProbeCache[candidate.subId] =
-            TimedQualitySample(candidateSample, System.currentTimeMillis())
+        // 現在SIMの疎通が途絶えていても、疎通を実測できなかった候補を採用しない。
+        if (latency != null) {
+            alternateProbeCache[candidate.subId] =
+                TimedQualitySample(candidateSample, System.currentTimeMillis())
+        }
         val keep =
-            AutoSwitchDecider.shouldPreferCandidate(
-                currentAssessment,
-                candidateAssessment,
-                currentSample,
-                candidateSample,
-                quotaAdvantage,
-            )
+            latency != null &&
+                AutoSwitchDecider.shouldPreferCandidate(
+                    currentAssessment,
+                    candidateAssessment,
+                    currentSample,
+                    candidateSample,
+                    quotaAdvantage,
+                )
         DiagnosticLog.info(
             this,
             "comparison_trial_result",
@@ -1806,15 +2009,7 @@ class MonitorService : Service() {
             )
             ComparisonResult.KEPT
         } else {
-            if (SubscriptionManager.getDefaultDataSubscriptionId() != current.subId) {
-                setDefaultWithAudit(
-                        SimRole.DATA,
-                        current.subId,
-                        "comparison_revert",
-                        sims.refresh(),
-                    )
-                    .onSuccess { markSwitchSettling() }
-            }
+            revertIfStillOnCandidate()
             ComparisonResult.REVERTED
         }
     }
@@ -1863,52 +2058,76 @@ class MonitorService : Service() {
             val started = SystemClock.elapsedRealtime()
             try {
                 if (stopped.get() || !powerManager.isInteractive) return@execute
-                sims
-                    .refreshRadioDetails(activeSubIds)
-                    .onSuccess { result ->
-                        if (!powerManager.isInteractive || stopped.get()) {
-                            sims.clearRadioDetails()
-                            return@onSuccess
-                        }
-                        val refreshedLines = sims.refresh()
-                        val topology =
-                            result.metrics.mapValues { (_, radio) -> radio.topologyKey() }
-                        val topologyChanged = topology != lastRadioTopology
-                        lastRadioTopology = topology
-                        val logNow = SystemClock.elapsedRealtime()
-                        recordServingTopologyChanges(
-                            result.metrics.mapValues { (_, radio) -> radio.servingTopologyKey() },
-                            logNow,
-                        )
-                        result.metrics.forEach { (subId, radio) ->
-                            val line = refreshedLines.firstOrNull { it.subId == subId }
-                            DiagnosticLog.info(
+                val result =
+                    sims
+                        .refreshRadioDetails(activeSubIds)
+                        .onFailure { error ->
+                            DiagnosticLog.warn(
                                 this@MonitorService,
-                                "radio_snapshot",
-                                "NetMonster Coreの全取得値を保存",
-                                mapOf(
-                                    "source" to "monitor_10s",
-                                    "subId" to subId,
-                                    "name" to line?.title,
-                                    "durationMs" to (SystemClock.elapsedRealtime() - started),
-                                    "topologyChanged" to topologyChanged,
-                                    "servingCellChanges2m" to
-                                        recentServingCellChanges(subId, logNow),
-                                    "radioDetails" to radio.logValue(),
-                                ) + radioLogFields("radio", radio),
+                                "radio_snapshot_unavailable",
+                                "NetMonster Coreの無線情報を取得できません",
+                                mapOf("subIds" to activeSubIds.joinToString(",")),
+                                error,
                             )
                         }
-                        if (result.materiallyChanged) scheduleNext(250)
-                    }
-                    .onFailure { error ->
-                        DiagnosticLog.warn(
-                            this@MonitorService,
-                            "radio_snapshot_unavailable",
-                            "NetMonster Coreの無線情報を取得できません",
-                            mapOf("subIds" to activeSubIds.joinToString(",")),
-                            error,
-                        )
-                    }
+                        .getOrNull()
+                if (!powerManager.isInteractive || stopped.get()) {
+                    sims.clearRadioDetails()
+                    return@execute
+                }
+                val refreshedLines = sims.refresh().associateBy { it.subId }
+                // NetMonsterにセルがない回線でも、電話サービスの最新の通知を記録する。
+                val radios =
+                    activeSubIds
+                        .mapNotNull { subId ->
+                            val radio = refreshedLines[subId]?.radio ?: result?.metrics?.get(subId)
+                            radio?.let { subId to it }
+                        }
+                        .toMap()
+                val logNow = SystemClock.elapsedRealtime()
+                val topology = radios.mapValues { (_, radio) -> radio.topologyKey() }
+                recordServingTopologyChanges(
+                    radios.mapValues { (_, radio) -> radio.servingTopologyKey() },
+                    logNow,
+                )
+                radioSnapshotLogGates.keys.retainAll(radios.keys)
+                radios.forEach { (subId, radio) ->
+                    val topologyChanged = topology[subId] != lastRadioTopology[subId]
+                    val key =
+                        listOf(
+                                topology[subId],
+                                radio.technology,
+                                radio.bandLabel,
+                                radio.rsrpDbm?.let { floor(it / 5).toInt() },
+                                radio.rsrqDb?.let { floor(it / 3).toInt() },
+                                radio.sinrDb?.let { floor(it / 3).toInt() },
+                                radio.cqi,
+                            )
+                            .joinToString("|")
+                    val gate =
+                        radioSnapshotLogGates.getOrPut(subId) {
+                            RepeatedStateLogGate(RADIO_SNAPSHOT_STEADY_LOG_INTERVAL_MS)
+                        }
+                    val decision = gate.evaluate(key, logNow)
+                    if (!decision.shouldLog) return@forEach
+                    DiagnosticLog.info(
+                        this@MonitorService,
+                        "radio_snapshot",
+                        "回線ごとの無線情報を保存",
+                        mapOf(
+                            "source" to "monitor_10s",
+                            "subId" to subId,
+                            "name" to refreshedLines[subId]?.title,
+                            "durationMs" to (logNow - started),
+                            "topologyChanged" to topologyChanged,
+                            "servingCellChanges2m" to recentServingCellChanges(subId, logNow),
+                            "radioDetails" to radio.logValue(),
+                            "suppressedSinceLastEntry" to decision.suppressedSinceLastEntry,
+                        ) + radioLogFields("radio", radio),
+                    )
+                }
+                lastRadioTopology = topology
+                if (result?.materiallyChanged == true) scheduleNext(250)
             } finally {
                 radioRefreshInFlight.set(false)
             }
@@ -2074,48 +2293,37 @@ class MonitorService : Service() {
         }
     }
 
-    private fun speedAttempt(open: () -> HttpURLConnection): Result<Long> = runCatching {
-        val connection = open()
-        activeProbeConnection.set(connection)
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = SPEED_TIMEOUT_MS
-            connection.readTimeout = SPEED_TIMEOUT_MS
-            connection.useCaches = false
-            connection.connect()
-            val statusCode = connection.responseCode
-            check(statusCode in 200..299) { "Unexpected HTTP status $statusCode" }
-            // DNS/TCP/TLSおよびHTTPヘッダ往復を除いた本文転送開始時点から計測する
-            val bodyStartNs = System.nanoTime()
-            var totalBytes = 0L
-            var steadyStartNs: Long? = null
-            var bytesAtSteadyStart = 0L
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(16_384)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    totalBytes += read
-                    val nowNs = System.nanoTime()
-                    if (steadyStartNs == null && totalBytes >= SpeedMeasurement.WARMUP_BYTES) {
-                        steadyStartNs = nowNs
-                        bytesAtSteadyStart = totalBytes
-                    }
-                    if (nowNs - bodyStartNs >= SpeedMeasurement.MEASURE_BUDGET_NS) break
+    private fun speedAttempt(connection: HttpURLConnection): Long {
+        connection.connect()
+        val statusCode = connection.responseCode
+        check(statusCode in 200..299) { "Unexpected HTTP status $statusCode" }
+        // DNS/TCP/TLSおよびHTTPヘッダ往復を除いた本文転送開始時点から計測する
+        val bodyStartNs = System.nanoTime()
+        var totalBytes = 0L
+        var steadyStartNs: Long? = null
+        var bytesAtSteadyStart = 0L
+        connection.inputStream.use { input ->
+            val buffer = ByteArray(16_384)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                totalBytes += read
+                val nowNs = System.nanoTime()
+                if (steadyStartNs == null && totalBytes >= SpeedMeasurement.WARMUP_BYTES) {
+                    steadyStartNs = nowNs
+                    bytesAtSteadyStart = totalBytes
                 }
+                if (nowNs - bodyStartNs >= SpeedMeasurement.MEASURE_BUDGET_NS) break
             }
-            val bodyEndNs = System.nanoTime()
-            SpeedMeasurement.calculateKbps(
-                bodyStartNs = bodyStartNs,
-                bodyEndNs = bodyEndNs,
-                totalBytes = totalBytes,
-                steadyStartNs = steadyStartNs,
-                bytesAtSteadyStart = bytesAtSteadyStart,
-            ) ?: error("Empty speed probe body")
-        } finally {
-            activeProbeConnection.compareAndSet(connection, null)
-            connection.disconnect()
         }
+        val bodyEndNs = System.nanoTime()
+        return SpeedMeasurement.calculateKbps(
+            bodyStartNs = bodyStartNs,
+            bodyEndNs = bodyEndNs,
+            totalBytes = totalBytes,
+            steadyStartNs = steadyStartNs,
+            bytesAtSteadyStart = bytesAtSteadyStart,
+        ) ?: error("Empty speed probe body")
     }
 
     private fun createNotificationChannel() {
@@ -2179,11 +2387,13 @@ class MonitorService : Service() {
             "https://speed.cloudflare.com/__down?bytes=${SpeedMeasurement.PAYLOAD_BYTES}"
         private const val NETWORK_SETTLE_GRACE_MS = 15_000L
         private const val SETTLE_ACTIVE_PROBE_DELAY_MS = 3_000L
-        private const val SETTLE_EXTERNAL_REVERT_GRACE_MS = 3_000L
-        private const val BOUND_PROBE_RETRY_BACKOFF_MS = 10L * 60_000L
-        private const val DIRECT_ALTERNATE_RETRY_BACKOFF_MS = 30L * 60_000L
+        private const val MIN_SETTLE_PROBE_REMAINING_MS = 700L
+        private const val SETTLE_PROBE_TIMEOUT_MS = 2_000L
+        private const val MIN_DEFAULT_FALLBACK_MS = 500L
+        private const val SECOND_ENDPOINT_PROBE_TIMEOUT_MS = 1_500L
         private const val PROBE_TIMEOUT_MS = 2_500
         private const val SPEED_TIMEOUT_MS = 3_000
+        private const val SPEED_WALL_TIMEOUT_MS = 6_500L
         private const val ALTERNATE_REQUEST_TIMEOUT_MS = 2_500L
         private const val ALTERNATE_CACHE_MS = 30_000L
         private const val USAGE_CACHE_MS = 15L * 60_000L
@@ -2197,6 +2407,8 @@ class MonitorService : Service() {
         private const val WAKE_FOLLOW_UP_DELAY_MS = 1_000L
         private const val REALTIME_TRIGGER_LOG_INTERVAL_MS = 30_000L
         private const val STABLE_LOG_INTERVAL_MS = 10L * 60_000L
+        private const val STEADY_GOOD_LOG_INTERVAL_MS = 3L * 60_000L
+        private const val RADIO_SNAPSHOT_STEADY_LOG_INTERVAL_MS = 5L * 60_000L
         private val CELLULAR_ONLY_TRIGGERS =
             setOf(
                 "signal_level",
@@ -2242,7 +2454,8 @@ private data class RequestedNetwork(val network: Network, val release: () -> Uni
 private enum class ComparisonResult {
     KEPT,
     REVERTED,
-    ABORTED,
+    ABORTED_SETTLE_TIMEOUT,
+    ABORTED_ENVIRONMENTAL,
 }
 
 private fun QualitySample.connectivityUnavailable(): Boolean =

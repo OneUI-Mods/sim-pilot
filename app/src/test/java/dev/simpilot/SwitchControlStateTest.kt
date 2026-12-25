@@ -88,6 +88,60 @@ class SwitchControlStateTest {
     }
 
     @Test
+    fun cancelledFirstTrialLeavesNoBackoff() {
+        val state = SwitchControlState()
+        state.recordTrialStarted(4, 10_000L, -105, isQuotaTrial = false)
+        assertFalse(state.canRunComparisonTrial(4, 11_000L, -105, false, false))
+        state.cancelTrialWithoutPenalty(4)
+        assertTrue(state.canRunComparisonTrial(4, 11_000L, -105, false, false))
+    }
+
+    @Test
+    fun environmentalAbortRestoresPreviousFailureAndItsOriginalDeadline() {
+        val state = SwitchControlState()
+        val first = 1_000_000L
+        state.recordTrialFailure(4, first, -105, isQuotaTrial = false, settleTimeout = true)
+        state.recordTrialStarted(4, first + 10_000L, -92, isQuotaTrial = true)
+        state.cancelTrialWithoutPenalty(4)
+        state.cancelTrialWithoutPenalty(4)
+        assertFalse(state.canRunComparisonTrial(4, first + 44_999L, -105, false, true))
+        assertTrue(state.canRunComparisonTrial(4, first + 45_000L, -105, false, true))
+        assertFalse(state.canRunComparisonTrial(4, first + 599_999L, -105, false, false))
+        assertTrue(state.canRunComparisonTrial(4, first + 600_000L, -105, false, false))
+    }
+
+    @Test
+    fun outageSettleTimeoutRetriesAfterFortyFiveThenNinetyThenOneHundredEightySeconds() {
+        val state = SwitchControlState()
+        var now = 1_000_000L
+        for (delayMs in listOf(45_000L, 90_000L, 180_000L, 180_000L)) {
+            state.recordTrialStarted(4, now, -98, isQuotaTrial = false)
+            now += 15_000L
+            state.recordTrialFailure(4, now, -98, isQuotaTrial = false, settleTimeout = true)
+            state.cancelTrialWithoutPenalty(4)
+            assertFalse(state.canRunComparisonTrial(4, now + delayMs - 1L, -98, false, true))
+            assertTrue(state.canRunComparisonTrial(4, now + delayMs, -98, false, true))
+            assertFalse(state.canRunComparisonTrial(4, now + delayMs, -98, true, true))
+            assertFalse(state.canRunComparisonTrial(4, now + delayMs, -98, false, false))
+            now += delayMs
+        }
+    }
+
+    @Test
+    fun measuredRevertKeepsThreeMinuteOutageCapAndSuccessDiscardsSnapshot() {
+        val state = SwitchControlState()
+        val now = 1_000_000L
+        state.recordTrialStarted(4, now, -98, isQuotaTrial = false)
+        state.recordTrialFailure(4, now, -98, isQuotaTrial = false, settleTimeout = false)
+        assertFalse(state.canRunComparisonTrial(4, now + 179_999L, -98, false, true))
+        assertTrue(state.canRunComparisonTrial(4, now + 180_000L, -98, false, true))
+        state.recordTrialStarted(4, now + 180_000L, -98, isQuotaTrial = false)
+        state.recordAutoSwitch(now + 181_000L, 4)
+        state.cancelTrialWithoutPenalty(4)
+        assertTrue(state.canRunComparisonTrial(4, now + 181_000L, -98, false, false))
+    }
+
+    @Test
     fun pingPongEscalatesCooldownUnlessHardOutOfService() {
         val state = SwitchControlState()
         val configured = 60_000L // 1分設定（実機設定と同じ）

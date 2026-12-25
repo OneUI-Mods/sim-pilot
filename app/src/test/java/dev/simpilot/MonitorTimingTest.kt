@@ -43,6 +43,19 @@ class MonitorTimingTest {
     }
 
     @Test
+    fun onlyOutageRecoveryExtendsTheSettleWindow() {
+        assertEquals(
+            15_000L,
+            MonitorTiming.comparisonSettleTimeoutMs(
+                qualityRecovery = true,
+                currentConnectivityFailure = true,
+            ),
+        )
+        assertEquals(12_000L, MonitorTiming.comparisonSettleTimeoutMs(true, false))
+        assertEquals(7_000L, MonitorTiming.comparisonSettleTimeoutMs(false, true))
+    }
+
+    @Test
     fun wifiRestoreOnlyModeUsesCalmPollingInterval() {
         assertEquals(
             120_000,

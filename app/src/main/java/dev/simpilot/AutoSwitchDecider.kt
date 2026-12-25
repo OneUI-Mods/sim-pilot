@@ -16,6 +16,7 @@ data class QualitySample(
     val radioReasons: List<String> = emptyList(),
     val latencyProbeFailed: Boolean = false,
     val speedProbeFailed: Boolean = false,
+    val connectivityProbeFailed: Boolean = false,
 )
 
 enum class QualityVerdict {
@@ -121,7 +122,9 @@ object AutoSwitchDecider {
         }
 
         // 実測プローブ自体が失敗した場合、無ペナルティで高評価扱いになる誤判定を防ぐ
-        if (sample.latencyProbeFailed && sample.speedProbeFailed) {
+        if (
+            (sample.latencyProbeFailed && sample.speedProbeFailed) || sample.connectivityProbeFailed
+        ) {
             score = maxOf(score + 45, 85)
             connectivityFailure = true
             activeDegradation = true

@@ -482,6 +482,50 @@ class AutoSwitchDeciderTest {
     }
 
     @Test
+    fun twoFailedDomainsTriggerLinemoRecoveryWithSpeedSkipped() {
+        // 11:43〜11:45の事象を再現する。OSはLINEMOを検証済みと報告し続けていた。
+        val linemo =
+            sample(dbm = -116, validated = true, latency = null, speed = null)
+                .copy(
+                    latencyProbeFailed = true,
+                    speedProbeFailed = false,
+                    connectivityProbeFailed = true,
+                )
+        val result = AutoSwitchDecider.assess(linemo, config)
+        assertTrue(result.score >= 85)
+        assertEquals(QualityVerdict.BAD, result.verdict)
+        assertTrue(result.connectivityFailure)
+        assertTrue(result.activeDegradation)
+        assertTrue("疎通プローブ失敗" in result.reasons)
+        assertTrue(
+            AutoSwitchDecider.shouldTryQualityRecovery(
+                current = result,
+                currentLine = line(dbm = -116, level = 1).copy(subId = 4, displayName = "LINEMO"),
+                candidate = line(dbm = -98).copy(displayName = "Povo"),
+                config = config,
+                consecutiveThresholdReached = true,
+            ),
+        )
+    }
+
+    @Test
+    fun singleFailedLatencyProbeStillOnlyAddsThirtyTwoPoints() {
+        val sample =
+            sample(latency = null, speed = null)
+                .copy(
+                    latencyProbeFailed = true,
+                    speedProbeFailed = false,
+                    connectivityProbeFailed = false,
+                )
+        val result = AutoSwitchDecider.assess(sample, config)
+        assertEquals(32, result.score)
+        assertEquals(QualityVerdict.DEGRADED, result.verdict)
+        assertEquals(listOf("遅延プローブ失敗"), result.reasons)
+        assertTrue(result.activeDegradation)
+        assertFalse(result.connectivityFailure)
+    }
+
+    @Test
     fun unreachableCurrentSimLosesToWorkingCandidate() {
         // 実機ログ再現(2026-11-12 12:45): -121 dBm で遅延・速度ともに失敗した現在SIMが
         // 実測できた候補SIM(891ms, 865kbps)にスコアで勝って復帰してしまう不具合を防ぐ

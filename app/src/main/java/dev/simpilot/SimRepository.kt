@@ -4,8 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.SystemClock
+import android.telephony.CellSignalStrengthLte
+import android.telephony.CellSignalStrengthNr
 import android.telephony.ServiceState
 import android.telephony.SignalStrength
 import android.telephony.SubscriptionManager
@@ -37,6 +38,7 @@ class SimRepository(
         val networkType: String = "—",
         val dataConnectionState: Int = -1,
         val callState: Int = -1,
+        val signalSnapshot: SignalStrengthSnapshot? = null,
     )
 
     private inner class LineCallback(private val subId: Int) :
@@ -48,13 +50,16 @@ class SimRepository(
         TelephonyCallback.CallStateListener {
 
         override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
-            val dbm =
-                if (Build.VERSION.SDK_INT >= 29) {
-                    signalStrength.cellSignalStrengths.firstOrNull()?.dbm
-                } else null
             var levelChanged = false
             observations.compute(subId) { _, old ->
-                val next = (old ?: Observation()).copy(level = signalStrength.level, dbm = dbm)
+                val previous = old ?: Observation()
+                val snapshot = signalStrength.toSnapshot(previous.networkType)
+                val next =
+                    previous.copy(
+                        level = signalStrength.level,
+                        dbm = snapshot.referenceDbm,
+                        signalSnapshot = snapshot,
+                    )
                 levelChanged = old == null || old.level != next.level
                 next
             }
@@ -110,6 +115,44 @@ class SimRepository(
         }
     }
 
+    private fun SignalStrength.toSnapshot(networkType: String): SignalStrengthSnapshot =
+        with(SignalStrengthRadioFallback) {
+            val strengths = cellSignalStrengths
+            val nr = strengths.filterIsInstance<CellSignalStrengthNr>().firstOrNull()
+            val lte = strengths.filterIsInstance<CellSignalStrengthLte>().firstOrNull()
+            val firstValidDbm = strengths.firstNotNullOfOrNull { sanitizeDbm(it.dbm) }
+            // 5G NSAではNRの参照信号を優先し、項目ごとにCSI、LTEの順で欠損を補う。
+            val rsrp =
+                nr?.ssRsrp?.let(::sanitizeRsrp)
+                    ?: nr?.csiRsrp?.let(::sanitizeRsrp)
+                    ?: lte?.rsrp?.let(::sanitizeRsrp)
+            SignalStrengthSnapshot(
+                technologyHint =
+                    when {
+                        networkType == "5G+" -> networkType
+                        nr != null && lte != null -> "5G NSA"
+                        nr != null -> "5G"
+                        lte != null && networkType == "4G+" -> networkType
+                        lte != null -> "4G"
+                        else -> null
+                    },
+                referenceDbm = rsrp?.toInt() ?: firstValidDbm,
+                rssiDbm = lte?.rssi?.let(::sanitizeRssi),
+                rsrpDbm = rsrp,
+                rsrqDb =
+                    nr?.ssRsrq?.let(::sanitizeRsrq)
+                        ?: nr?.csiRsrq?.let(::sanitizeRsrq)
+                        ?: lte?.rsrq?.let(::sanitizeRsrq),
+                sinrDb =
+                    nr?.ssSinr?.let(::sanitizeSinr)
+                        ?: nr?.csiSinr?.let(::sanitizeSinr)
+                        ?: lte?.rssnr?.let(::sanitizeSinr),
+                cqi = lte?.cqi?.let(::sanitizeCqi),
+                timingAdvance = lte?.timingAdvance?.let(::sanitizeTimingAdvance),
+                observedAtElapsed = SystemClock.elapsedRealtime(),
+            )
+        }
+
     fun hasPhonePermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
@@ -148,21 +191,32 @@ class SimRepository(
         }
         val lines = infos.map { info ->
             val o = observations[info.subscriptionId] ?: Observation()
-            val radio =
+            val netMonsterRadio =
                 radioObservations[info.subscriptionId]?.takeIf {
                     SystemClock.elapsedRealtime() - it.observedAtElapsed <= RADIO_OBSERVATION_TTL_MS
                 }
+            val mergedRadio =
+                SignalStrengthRadioFallback.merge(
+                    netMonsterRadio,
+                    o.signalSnapshot,
+                    o.networkType,
+                    o.inService,
+                )
             SimLine(
                 subId = info.subscriptionId,
                 slotIndex = info.simSlotIndex,
                 displayName = info.displayName?.toString().orEmpty(),
                 carrierName = info.carrierName?.toString().orEmpty(),
                 signalLevel = o.level,
-                dbm = radio?.referenceDbm ?: o.dbm,
+                dbm = mergedRadio?.referenceDbm ?: o.dbm,
                 inService = o.inService,
                 serviceStateKnown = o.serviceStateKnown,
-                networkType = radio?.technology ?: o.networkType,
-                radio = radio,
+                // LTEのアンカーしか見えない場合も、端末が示す詳細な通信方式を表示する。
+                networkType =
+                    netMonsterRadio?.technology?.takeUnless {
+                        it == "4G" && (o.networkType == "5G+" || o.networkType == "4G+")
+                    } ?: o.networkType.takeIf { it != "—" } ?: mergedRadio?.technology ?: "—",
+                radio = mergedRadio,
             )
         }
         AppState.update {
@@ -178,9 +232,7 @@ class SimRepository(
         return lines
     }
 
-    /**
-     * Must be called away from the main thread. NetMonster performs synchronous telephony reads.
-     */
+    /** NetMonsterは電話情報を同期的に読み取るため、メインスレッド以外から呼び出す。 */
     fun refreshRadioDetails(activeSubIds: Set<Int>): Result<RadioRefreshResult> =
         radioSource.read(activeSubIds).map { metrics ->
             val before = activeSubIds.associateWith { radioObservations[it]?.withoutTimestamp() }

@@ -11,9 +11,11 @@ internal class SwitchControlState {
         val lastTrialAtMs: Long,
         val lastCandidateDbm: Int?,
         val lastWasQuota: Boolean,
+        val lastWasSettleTimeout: Boolean = false,
     )
 
     private val candidateBackoffs = mutableMapOf<Int, CandidateBackoff>()
+    private val preTrialSnapshots = mutableMapOf<Int, CandidateBackoff?>()
     private val recentAutoSwitchesMs = ArrayDeque<Long>()
     private var lastManualSwitchAtMs: Long = Long.MIN_VALUE
 
@@ -26,19 +28,22 @@ internal class SwitchControlState {
     /** 自動切替（auto_failover または比較測定での採用）を記録する。 */
     @Synchronized
     fun recordAutoSwitch(nowMs: Long, targetSubId: Int) {
+        preTrialSnapshots.remove(targetSubId)
         candidateBackoffs.remove(targetSubId)
         recentAutoSwitchesMs.addLast(nowMs)
         trimSwitchHistory(nowMs)
     }
 
-    /** 比較測定の失敗（元のSIMへ復帰または中断）を記録し、候補別バックオフを進める。 */
+    /** 比較結果が不利だった場合と回線の反映待ちが時間切れになった場合に、候補別バックオフを進める。 */
     @Synchronized
     fun recordTrialFailure(
         candidateSubId: Int,
         nowMs: Long,
         candidateDbm: Int?,
         isQuotaTrial: Boolean,
+        settleTimeout: Boolean = false,
     ) {
+        preTrialSnapshots.remove(candidateSubId)
         val previous = candidateBackoffs[candidateSubId]
         val nextFailures = ((previous?.consecutiveFailures ?: 0) + 1).coerceAtMost(4)
         candidateBackoffs[candidateSubId] =
@@ -47,6 +52,7 @@ internal class SwitchControlState {
                 lastTrialAtMs = nowMs,
                 lastCandidateDbm = candidateDbm,
                 lastWasQuota = isQuotaTrial,
+                lastWasSettleTimeout = settleTimeout,
             )
     }
 
@@ -59,6 +65,7 @@ internal class SwitchControlState {
         isQuotaTrial: Boolean,
     ) {
         val previous = candidateBackoffs[candidateSubId]
+        preTrialSnapshots[candidateSubId] = previous
         candidateBackoffs[candidateSubId] =
             CandidateBackoff(
                 consecutiveFailures = previous?.consecutiveFailures ?: 0,
@@ -66,6 +73,15 @@ internal class SwitchControlState {
                 lastCandidateDbm = candidateDbm,
                 lastWasQuota = isQuotaTrial,
             )
+    }
+
+    /** 画面消灯などで測定できなかった場合は、開始前の失敗回数と試行時刻に戻す。 */
+    @Synchronized
+    fun cancelTrialWithoutPenalty(candidateSubId: Int) {
+        if (candidateSubId !in preTrialSnapshots) return
+        val previous = preTrialSnapshots.remove(candidateSubId)
+        if (previous == null) candidateBackoffs.remove(candidateSubId)
+        else candidateBackoffs[candidateSubId] = previous
     }
 
     /** 候補SIMに対して比較測定を再実行してよいかをバックオフ付きで判定する。 */
@@ -96,9 +112,16 @@ internal class SwitchControlState {
         var requiredDelayMs =
             (baseDelayMs shl effectiveFailures.coerceAtMost(3)).coerceAtMost(maxDelayMs)
 
-        // 完全な疎通不能時は最大3分まで短縮するが、直前の失敗直後に連打はしない
+        // 疎通不能時に候補の実測まで進めなかった場合は、45秒、90秒、3分の順に再試行する。
         if (connectivityFailure && !isQuotaTrial) {
-            requiredDelayMs = minOf(requiredDelayMs, OUTAGE_TRIAL_CAP_COOLDOWN_MS)
+            val cap =
+                when {
+                    !state.lastWasSettleTimeout -> OUTAGE_TRIAL_CAP_COOLDOWN_MS
+                    effectiveFailures <= 1 -> OUTAGE_SETTLE_RETRY_BASE_MS
+                    effectiveFailures == 2 -> OUTAGE_SETTLE_RETRY_BASE_MS * 2
+                    else -> OUTAGE_TRIAL_CAP_COOLDOWN_MS
+                }
+            requiredDelayMs = minOf(requiredDelayMs, cap)
         }
         return elapsed >= requiredDelayMs
     }
@@ -138,6 +161,7 @@ internal class SwitchControlState {
     @Synchronized
     fun clearCandidateBackoffs() {
         candidateBackoffs.clear()
+        preTrialSnapshots.clear()
     }
 
     private fun trimSwitchHistory(nowMs: Long) {
@@ -155,6 +179,7 @@ internal class SwitchControlState {
         internal const val QUALITY_TRIAL_BASE_COOLDOWN_MS = 5L * 60_000L
         internal const val QUALITY_TRIAL_MAX_COOLDOWN_MS = 30L * 60_000L
         internal const val OUTAGE_TRIAL_CAP_COOLDOWN_MS = 3L * 60_000L
+        internal const val OUTAGE_SETTLE_RETRY_BASE_MS = 45_000L
         internal const val QUOTA_TRIAL_BASE_COOLDOWN_MS = 30L * 60_000L
         internal const val QUOTA_TRIAL_MAX_COOLDOWN_MS = 60L * 60_000L
         internal const val PING_PONG_WINDOW_MS = 15L * 60_000L
