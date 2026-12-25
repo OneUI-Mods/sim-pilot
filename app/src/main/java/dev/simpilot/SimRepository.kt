@@ -115,43 +115,45 @@ class SimRepository(
         }
     }
 
-    private fun SignalStrength.toSnapshot(networkType: String): SignalStrengthSnapshot =
-        with(SignalStrengthRadioFallback) {
-            val strengths = cellSignalStrengths
-            val nr = strengths.filterIsInstance<CellSignalStrengthNr>().firstOrNull()
-            val lte = strengths.filterIsInstance<CellSignalStrengthLte>().firstOrNull()
-            val firstValidDbm = strengths.firstNotNullOfOrNull { sanitizeDbm(it.dbm) }
-            // 5G NSAではNRの参照信号を優先し、項目ごとにCSI、LTEの順で欠損を補う。
-            val rsrp =
-                nr?.ssRsrp?.let(::sanitizeRsrp)
-                    ?: nr?.csiRsrp?.let(::sanitizeRsrp)
-                    ?: lte?.rsrp?.let(::sanitizeRsrp)
-            SignalStrengthSnapshot(
-                technologyHint =
-                    when {
-                        networkType == "5G+" -> networkType
-                        nr != null && lte != null -> "5G NSA"
-                        nr != null -> "5G"
-                        lte != null && networkType == "4G+" -> networkType
-                        lte != null -> "4G"
-                        else -> null
-                    },
-                referenceDbm = rsrp?.toInt() ?: firstValidDbm,
-                rssiDbm = lte?.rssi?.let(::sanitizeRssi),
-                rsrpDbm = rsrp,
-                rsrqDb =
-                    nr?.ssRsrq?.let(::sanitizeRsrq)
-                        ?: nr?.csiRsrq?.let(::sanitizeRsrq)
-                        ?: lte?.rsrq?.let(::sanitizeRsrq),
-                sinrDb =
-                    nr?.ssSinr?.let(::sanitizeSinr)
-                        ?: nr?.csiSinr?.let(::sanitizeSinr)
-                        ?: lte?.rssnr?.let(::sanitizeSinr),
-                cqi = lte?.cqi?.let(::sanitizeCqi),
-                timingAdvance = lte?.timingAdvance?.let(::sanitizeTimingAdvance),
-                observedAtElapsed = SystemClock.elapsedRealtime(),
-            )
+    private fun SignalStrength.toSnapshot(networkType: String): SignalStrengthSnapshot {
+        val nrCandidates = mutableListOf<NrSignalCandidate>()
+        val lteCandidates = mutableListOf<LteSignalCandidate>()
+        val otherDbms = mutableListOf<Int>()
+        for (cell in cellSignalStrengths) {
+            when (cell) {
+                is CellSignalStrengthNr ->
+                    nrCandidates +=
+                        NrSignalCandidate(
+                            ssRsrp = cell.ssRsrp,
+                            csiRsrp = cell.csiRsrp,
+                            ssRsrq = cell.ssRsrq,
+                            csiRsrq = cell.csiRsrq,
+                            ssSinr = cell.ssSinr,
+                            csiSinr = cell.csiSinr,
+                            dbm = cell.dbm,
+                        )
+                is CellSignalStrengthLte ->
+                    lteCandidates +=
+                        LteSignalCandidate(
+                            rsrp = cell.rsrp,
+                            rsrq = cell.rsrq,
+                            rssnr = cell.rssnr,
+                            rssi = cell.rssi,
+                            cqi = cell.cqi,
+                            timingAdvance = cell.timingAdvance,
+                            dbm = cell.dbm,
+                        )
+                else -> otherDbms += cell.dbm
+            }
         }
+        return SignalStrengthRadioFallback.fromCandidates(
+            nrCandidates = nrCandidates,
+            lteCandidates = lteCandidates,
+            otherDbms = otherDbms,
+            networkType = networkType,
+            observedAtElapsed = SystemClock.elapsedRealtime(),
+        )
+    }
 
     fun hasPhonePermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==

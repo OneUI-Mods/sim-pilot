@@ -7,6 +7,7 @@ import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
 import android.provider.Settings
@@ -338,6 +339,16 @@ private fun SimPilotApp(
                 add(Manifest.permission.READ_PHONE_STATE)
                 add(Manifest.permission.ACCESS_COARSE_LOCATION)
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            // 通知の許可は監視の開始条件に含めない。
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
         if (!initialPermissionsRequested && missing.isNotEmpty()) {

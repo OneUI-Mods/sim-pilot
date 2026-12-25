@@ -4,6 +4,7 @@ import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.IBinder
 import android.telephony.TelephonyManager
 import androidx.annotation.Keep
 import org.json.JSONObject
@@ -92,30 +93,7 @@ class ShellUserService : IShellService.Stub {
 
     private fun usageFromNetstatsDump(subId: Int, startTime: Long, endTime: Long): Long {
         val output = runRawCommand("/system/bin/dumpsys", "netstats", "--full")
-        val target = "subId=$subId"
-        val firstBucket = startTime / 3_600_000L * 3_600L
-        val endSeconds = (endTime + 999L) / 1_000L
-        var matchingIdentity = false
-        var total = 0L
-        output.lineSequence().forEach { line ->
-            if (line.startsWith("  ident=")) {
-                matchingIdentity =
-                    line.contains("type=0,") &&
-                        line.contains(target) &&
-                        line.contains("transports={0}") &&
-                        line.contains(" set=ALL ")
-                return@forEach
-            }
-            if (!matchingIdentity) return@forEach
-            val match = NETSTATS_BUCKET.find(line) ?: return@forEach
-            val startSeconds = match.groupValues[1].toLongOrNull() ?: return@forEach
-            if (startSeconds !in firstBucket until endSeconds) return@forEach
-            total +=
-                (match.groupValues[2].toLongOrNull() ?: 0L) +
-                    (match.groupValues[3].toLongOrNull() ?: 0L)
-        }
-        check(total >= 0) { "Invalid netstats total" }
-        return total
+        return NetstatsDumpParser.parseMobileUsageBytes(output, subId, startTime, endTime)
     }
 
     private fun resolution(): BackendResolution {
@@ -129,11 +107,24 @@ class ShellUserService : IShellService.Stub {
     }
 
     @Suppress("DEPRECATION")
-    private fun dynamicTransaction(methodName: String): Int? = runCatching {
-        SystemServiceHelper.getTransactionCode(ISUB_STUB, methodName)
+    private fun dynamicTransaction(methodName: String): Int? {
+        val code = runCatching {
+            SystemServiceHelper.getTransactionCode(ISUB_STUB, methodName)
+        }
+            .getOrNull()
+        if (code != null && code > 0) return code
+
+        // TRANSACTION_* フィールドを読めない場合は、AIDLが生成したメソッド名から逆引きする。
+        return runCatching {
+            val transactionName =
+                Class.forName(ISUB_STUB)
+                    .getMethod("getDefaultTransactionName", Int::class.javaPrimitiveType)
+            (IBinder.FIRST_CALL_TRANSACTION..MAX_TRANSACTION_SCAN).firstOrNull { candidate ->
+                transactionName.invoke(null, candidate) == methodName
+            }
+        }
+            .getOrNull()
     }
-        .getOrNull()
-        ?.takeIf { it > 0 }
 
     private fun isPrimarySamsung(): Boolean =
         Build.MANUFACTURER.equals("samsung", ignoreCase = true) &&
@@ -158,7 +149,7 @@ class ShellUserService : IShellService.Stub {
 
     companion object {
         private const val ISUB_STUB = "com.android.internal.telephony.ISub\$Stub"
-        private val NETSTATS_BUCKET = Regex("st=(\\d+) rb=(\\d+) rp=\\d+ tb=(\\d+)")
+        private const val MAX_TRANSACTION_SCAN = 256
     }
 }
 

@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SignalStrengthRadioFallbackTest {
+    private val m08Nr = NrSignalCandidate(ssRsrp = -92, ssRsrq = -12, ssSinr = 5)
+    private val lte =
+        LteSignalCandidate(
+            rsrp = -105,
+            rsrq = -17,
+            rssnr = 2,
+            rssi = -74,
+            cqi = 3,
+            timingAdvance = 35,
+            dbm = -105,
+        )
+
     private val snapshot =
         SignalStrengthSnapshot(
             technologyHint = "5G NSA",
@@ -30,6 +42,103 @@ class SignalStrengthRadioFallbackTest {
             bandNumber = 3,
             observedAtElapsed = 100L,
         )
+
+    @Test
+    fun android16M08UnavailableLteDoesNotTurnStandaloneNrIntoNsa() {
+        val result =
+            SignalStrengthRadioFallback.fromCandidates(
+                nrCandidates = listOf(m08Nr),
+                lteCandidates = listOf(LteSignalCandidate()),
+                otherDbms = emptyList(),
+                networkType = "5G",
+                observedAtElapsed = 123L,
+            )
+        assertEquals("5G", result.technologyHint)
+        assertEquals(-92, result.referenceDbm)
+        assertEquals(-92.0, result.rsrpDbm)
+        assertEquals(-12.0, result.rsrqDb)
+        assertEquals(5.0, result.sinrDb)
+        assertNull(result.rssiDbm)
+        assertNull(result.cqi)
+        assertNull(result.timingAdvance)
+    }
+
+    @Test
+    fun skipsUnavailableFirstCellsAndFillsMissingNrMeasurementsFromLte() {
+        val result =
+            SignalStrengthRadioFallback.fromCandidates(
+                nrCandidates = listOf(NrSignalCandidate(), NrSignalCandidate(csiRsrp = -98)),
+                lteCandidates = listOf(LteSignalCandidate(), lte),
+                otherDbms = emptyList(),
+                networkType = "4G",
+                observedAtElapsed = 123L,
+            )
+        assertEquals("5G NSA", result.technologyHint)
+        assertEquals(-98.0, result.rsrpDbm)
+        assertEquals(-17.0, result.rsrqDb)
+        assertEquals(2.0, result.sinrDb)
+        assertEquals(3, result.cqi)
+    }
+
+    @Test
+    fun nsaPrefersNrSignalAndIncludesLteDetails() {
+        val result =
+            SignalStrengthRadioFallback.fromCandidates(
+                nrCandidates = listOf(m08Nr.copy(csiRsrp = -94, csiRsrq = -14, csiSinr = 3)),
+                lteCandidates = listOf(lte),
+                otherDbms = listOf(-65),
+                networkType = "4G+",
+                observedAtElapsed = 123L,
+            )
+        assertEquals(
+            snapshot.copy(referenceDbm = -92, rsrpDbm = -92.0, rsrqDb = -12.0, sinrDb = 5.0),
+            result,
+        )
+    }
+
+    @Test
+    fun firstCellWithRsrpTakesPriorityOverOtherValidCellsForEachTechnology() {
+        val csi = NrSignalCandidate(csiRsrp = -99, csiRsrq = -15, csiSinr = 0)
+        val result =
+            SignalStrengthRadioFallback.fromCandidates(
+                nrCandidates = listOf(NrSignalCandidate(dbm = -70), csi, m08Nr),
+                lteCandidates = listOf(LteSignalCandidate(cqi = 0), lte, lte.copy(cqi = 7)),
+                otherDbms = emptyList(),
+                networkType = "5G+",
+                observedAtElapsed = 123L,
+            )
+        assertEquals("5G+", result.technologyHint)
+        assertEquals(-99, result.referenceDbm)
+        assertEquals(-15.0, result.rsrqDb)
+        assertEquals(0.0, result.sinrDb)
+        assertEquals(3, result.cqi)
+    }
+
+    @Test
+    fun withoutRsrpReferenceDbmPrefersNrThenLteThenOtherTechnologies() {
+        fun measure(nr: NrSignalCandidate, lte: LteSignalCandidate) =
+            SignalStrengthRadioFallback.fromCandidates(
+                nrCandidates = listOf(nr),
+                lteCandidates = listOf(lte),
+                otherDbms = listOf(Int.MAX_VALUE, -70, -60),
+                networkType = "4G+",
+                observedAtElapsed = 123L,
+            )
+
+        val lteDbm = LteSignalCandidate(dbm = -90)
+        val both = measure(NrSignalCandidate(dbm = -100), lteDbm)
+        assertEquals("5G NSA", both.technologyHint)
+        assertEquals(-100, both.referenceDbm)
+
+        val lteOnly = measure(NrSignalCandidate(), lteDbm)
+        assertEquals("4G+", lteOnly.technologyHint)
+        assertEquals(-90, lteOnly.referenceDbm)
+
+        val other = measure(NrSignalCandidate(), LteSignalCandidate(timingAdvance = 0))
+        assertNull(other.technologyHint)
+        assertNull(other.timingAdvance)
+        assertEquals(-70, other.referenceDbm)
+    }
 
     @Test
     fun missingRadioValuesReachBothQualityAssessments() {

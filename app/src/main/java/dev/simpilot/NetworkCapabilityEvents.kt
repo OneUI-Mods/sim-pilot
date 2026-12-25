@@ -9,7 +9,7 @@ import android.os.Build
 import android.os.ext.SdkExtensions
 import java.util.concurrent.ConcurrentHashMap
 
-/** Ignore estimates of bandwidth; retain public routing, signal and validation information. */
+/** 推定帯域幅の変動を除外し、経路や電波強度、接続確認状態などの変化を検出する。 */
 internal class NetworkCapabilityEvents {
     private data class State(
         val capabilities: Set<Int>,
@@ -24,12 +24,10 @@ internal class NetworkCapabilityEvents {
 
     private val last = ConcurrentHashMap<Network, State>()
 
-    // Lint also applies the extension selector's IntDef to the returned extension revision.
-    // Revision 12 is a U extension level, not an Android VERSION_CODES value.
+    // Lintが拡張機能の版番号にもSDKの定数を要求するため、拡張バージョン12との比較を許可する。
     @SuppressLint("WrongConstant")
     fun changed(network: Network, capabilities: NetworkCapabilities): Boolean {
-        // These are the complete transport ranges of the supported Android releases. Avoid
-        // querying a newer transport ID on older frameworks, and never modify callback data.
+        // 古い端末で未対応の通信方式を照会しないよう、OSごとに上限を決める。
         val lastTransport =
             when {
                 Build.VERSION.SDK_INT >= 35 -> NetworkCapabilities.TRANSPORT_SATELLITE
@@ -47,10 +45,13 @@ internal class NetworkCapabilityEvents {
                 capabilities.signalStrength,
                 capabilities.networkSpecifier,
                 capabilities.ownerUid,
+                // Android 15以降は標準APIを使い、Android 14でのみ拡張バージョンを確認する。
                 if (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                        SdkExtensions.getExtensionVersion(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) >=
-                            12
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            SdkExtensions.getExtensionVersion(
+                                Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                            ) >= 12)
                 )
                     capabilities.subscriptionIds.toSet()
                 else emptySet(),
