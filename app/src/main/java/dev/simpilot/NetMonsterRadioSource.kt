@@ -21,7 +21,7 @@ import cz.mroczis.netmonster.core.model.connection.PrimaryConnection
 import cz.mroczis.netmonster.core.model.connection.SecondaryConnection
 import kotlin.math.roundToInt
 
-/** Reads NetMonster on a worker thread and converts its validated models into app-owned data. */
+/** ワーカーで取得した無線情報をアプリ内の形式に変換する。 */
 internal class NetMonsterRadioSource(context: Context) {
     private val netMonster by
         lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -89,6 +89,7 @@ internal class NetMonsterRadioSource(context: Context) {
         val identity = identity(primary)
         return RadioMetrics(
             technology = technology,
+            primaryTechnology = cellTechnology(primary),
             primaryConnected = primary.connectionStatus is PrimaryConnection,
             servingCellCount = serving.size,
             neighboringCellCount = cells.count { it.connectionStatus is NoneConnection },

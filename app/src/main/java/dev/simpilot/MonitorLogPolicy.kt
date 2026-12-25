@@ -5,14 +5,26 @@ internal data class LogGateDecision(
     val suppressedSinceLastEntry: Int = 0,
 )
 
-/** Keeps repeated stable-state messages useful without allowing them to bury incident history. */
+internal data class DecisionKey(
+    val dataSubId: Int,
+    val candidateSubId: Int?,
+    val verdict: QualityVerdict,
+    val candidateStatus: LatencyStatus?,
+    val callState: CallState,
+    val manualHold: Boolean,
+    val cooldown: Boolean,
+    val failures: Int,
+    val quotaEligible: Boolean,
+)
+
+/** 状態が変わらない間は、同じ判定の記録を一定間隔にまとめる。 */
 internal class RepeatedStateLogGate(private val repeatIntervalMs: Long) {
-    private var lastObservedKey: String? = null
+    private var lastObservedKey: Any? = null
     private var lastLoggedAt = Long.MIN_VALUE
     private var suppressed = 0
 
     @Synchronized
-    fun evaluate(key: String, now: Long): LogGateDecision {
+    fun evaluate(key: Any, now: Long): LogGateDecision {
         val stateChanged = key != lastObservedKey
         val intervalElapsed = elapsedSince(lastLoggedAt, now) >= repeatIntervalMs
         if (stateChanged || intervalElapsed) {
@@ -28,7 +40,7 @@ internal class RepeatedStateLogGate(private val repeatIntervalMs: Long) {
     }
 }
 
-/** Rate-limits noisy callback sources independently while retaining their suppression counts. */
+/** 通知元ごとに記録間隔を制限し、省略した回数を保持する。 */
 internal class PerKeyLogGate(private val repeatIntervalMs: Long) {
     private data class State(var lastLoggedAt: Long, var suppressed: Int)
 

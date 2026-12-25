@@ -17,7 +17,21 @@ data class QualitySample(
     val latencyProbeFailed: Boolean = false,
     val speedProbeFailed: Boolean = false,
     val connectivityProbeFailed: Boolean = false,
-)
+) {
+    val latencyStatus: LatencyStatus
+        get() =
+            when {
+                latencyProbeFailed || connectivityProbeFailed -> LatencyStatus.FAILED
+                latencyMs != null -> LatencyStatus.SUCCESS
+                else -> LatencyStatus.UNMEASURED
+            }
+}
+
+enum class LatencyStatus {
+    SUCCESS,
+    UNMEASURED,
+    FAILED,
+}
 
 enum class QualityVerdict {
     GOOD,
@@ -33,6 +47,9 @@ data class QualityAssessment(
     val connectivityFailure: Boolean = false,
     val activeDegradation: Boolean = false,
 ) {
+    val measuredDegradation: Boolean
+        get() = needsRapidRecheck && (activeDegradation || connectivityFailure)
+
     val needsRapidRecheck: Boolean
         get() = verdict == QualityVerdict.BAD || verdict == QualityVerdict.DEGRADED
 }
@@ -169,6 +186,24 @@ object AutoSwitchDecider {
         (!line.serviceStateKnown || line.inService) &&
             (line.signalLevel < 0 || line.signalLevel >= 1)
 
+    fun shouldSwitchDirectly(
+        current: QualityAssessment,
+        candidate: QualityAssessment,
+        currentSample: QualitySample,
+        candidateSample: QualitySample,
+        consecutiveThresholdReached: Boolean,
+        quotaEligible: Boolean,
+    ): Boolean {
+        if (candidateSample.latencyStatus != LatencyStatus.SUCCESS) return false
+        val recovery = consecutiveThresholdReached && current.measuredDegradation
+        val balance =
+            quotaEligible &&
+                current.verdict == QualityVerdict.GOOD &&
+                candidate.verdict == QualityVerdict.GOOD
+        if (!recovery && !balance) return false
+        return shouldPreferCandidate(current, candidate, currentSample, candidateSample, balance)
+    }
+
     fun shouldPreferCandidate(
         current: QualityAssessment,
         candidate: QualityAssessment,
@@ -176,7 +211,8 @@ object AutoSwitchDecider {
         candidateSample: QualitySample,
         quotaAdvantage: Boolean = false,
     ): Boolean {
-        if (candidate.connectivityFailure) return false
+        if (candidate.connectivityFailure || candidateSample.latencyStatus == LatencyStatus.FAILED)
+            return false
         if (current.connectivityFailure) return true
 
         // 現在SIMの遅延・速度プローブがいずれも未取得/失敗で、候補SIMは実測疎通できた場合は候補を優先する
@@ -275,10 +311,8 @@ object AutoSwitchDecider {
         config: MonitorConfig,
         consecutiveThresholdReached: Boolean,
     ): Boolean {
-        if (!consecutiveThresholdReached || !current.needsRapidRecheck) return false
+        if (!consecutiveThresholdReached || !current.measuredDegradation) return false
         if (current.connectivityFailure) return canUseAlternate(candidate)
-        // 電波表示や無線ヒントだけの低下で実測通信が悪化していない場合は、通信を切る一時切替を行わない
-        if (!current.activeDegradation) return false
 
         val candidateDbm = candidate.dbm
         val currentDbm = currentLine.dbm

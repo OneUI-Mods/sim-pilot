@@ -11,10 +11,7 @@ data class RadioIntelligenceAssessment(
         get() = penalty >= 12
 }
 
-/**
- * Converts radio-layer hints into conservative decision inputs. Connectivity and active probes
- * remain authoritative; inferred radio data never causes a switch alone.
- */
+/** 無線情報を補助的な判定材料に変換する。疎通と実測を優先し、推定値だけでは切り替えない。 */
 object RadioIntelligence {
     fun assess(
         radio: RadioMetrics?,

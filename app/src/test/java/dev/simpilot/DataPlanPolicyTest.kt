@@ -87,4 +87,25 @@ class DataPlanPolicyTest {
         assertTrue(DataPlanPolicy.candidateHasClearAdvantage(state(2, .10), state(8, .40)))
         assertFalse(DataPlanPolicy.candidateHasClearAdvantage(state(7, .35), state(8, .40)))
     }
+
+    @Test
+    fun exactlyFifteenPercentagePointsQualifiesWithoutRounding() {
+        val plan = SimPlanConfig(1, enabled = true, capacityBytes = 20L * GB)
+        val current = DataPlanPolicy.state(plan, 9L * GB)
+        val candidate = DataPlanPolicy.state(plan, 6L * GB)
+        assertTrue(DataPlanPolicy.candidateHasClearAdvantage(current, candidate))
+        assertFalse(
+            DataPlanPolicy.candidateHasClearAdvantage(
+                current,
+                DataPlanPolicy.state(plan, 6L * GB + 1L),
+            ),
+        )
+    }
+
+    @Test
+    fun halfGigabyteStepsPreserveFractionalPlanMaximum() {
+        val capacity = 20L * GB + 500L * MB
+        assertEquals(41, capacitySteps(capacity))
+        assertEquals(capacity, capacitySteps(capacity) * CAPACITY_STEP_BYTES)
+    }
 }

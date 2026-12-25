@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-/** One deadline for input, output and exit, with bounded capture and scoped cleanup. */
+/** 入出力と終了待ちの期限を統一し、出力の取得量を制限して後始末を行う。 */
 internal object CommandOutput {
     data class Result(val code: Int, val text: String)
 

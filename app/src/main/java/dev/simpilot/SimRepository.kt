@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.SystemClock
 import android.telephony.CellSignalStrengthLte
 import android.telephony.CellSignalStrengthNr
@@ -16,7 +17,6 @@ import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
 
 class SimRepository(
     private val context: Context,
@@ -28,7 +28,9 @@ class SimRepository(
     private val radioSource = NetMonsterRadioSource(context)
     private val callbacks = ConcurrentHashMap<Int, LineCallback>()
     private val observations = ConcurrentHashMap<Int, Observation>()
-    private val paused = AtomicBoolean(false)
+    private var paused = false
+    private var closed = false
+    private var generation = 0L
 
     private data class Observation(
         val level: Int = -1,
@@ -41,7 +43,10 @@ class SimRepository(
         val signalSnapshot: SignalStrengthSnapshot? = null,
     )
 
-    private inner class LineCallback(private val subId: Int) :
+    private inner class LineCallback(
+        private val subId: Int,
+        private val registeredGeneration: Long,
+    ) :
         TelephonyCallback(),
         TelephonyCallback.SignalStrengthsListener,
         TelephonyCallback.ServiceStateListener,
@@ -49,7 +54,19 @@ class SimRepository(
         TelephonyCallback.DataConnectionStateListener,
         TelephonyCallback.CallStateListener {
 
-        override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
+        private inline fun ifCurrent(action: () -> Unit) =
+            synchronized(this@SimRepository) {
+                if (
+                    !closed &&
+                        !paused &&
+                        registeredGeneration == generation &&
+                        callbacks[subId] === this
+                ) {
+                    action()
+                }
+            }
+
+        override fun onSignalStrengthsChanged(signalStrength: SignalStrength) = ifCurrent {
             var levelChanged = false
             observations.compute(subId) { _, old ->
                 val previous = old ?: Observation()
@@ -63,11 +80,11 @@ class SimRepository(
                 levelChanged = old == null || old.level != next.level
                 next
             }
-            publish()
+            publish(subId)
             if (levelChanged) onRadioChanged?.invoke("signal_level", subId)
         }
 
-        override fun onServiceStateChanged(serviceState: ServiceState) {
+        override fun onServiceStateChanged(serviceState: ServiceState) = ifCurrent {
             var stateChanged = false
             observations.compute(subId) { _, old ->
                 val next =
@@ -79,22 +96,22 @@ class SimRepository(
                     old == null || old.inService != next.inService || !old.serviceStateKnown
                 next
             }
-            publish()
+            publish(subId)
             if (stateChanged) onRadioChanged?.invoke("service_state", subId)
         }
 
-        override fun onDisplayInfoChanged(info: TelephonyDisplayInfo) {
+        override fun onDisplayInfoChanged(info: TelephonyDisplayInfo) = ifCurrent {
             var typeChanged = false
             observations.compute(subId) { _, old ->
                 val next = (old ?: Observation()).copy(networkType = networkLabel(info))
                 typeChanged = old == null || old.networkType != next.networkType
                 next
             }
-            publish()
+            publish(subId)
             if (typeChanged) onRadioChanged?.invoke("network_type", subId)
         }
 
-        override fun onDataConnectionStateChanged(state: Int, networkType: Int) {
+        override fun onDataConnectionStateChanged(state: Int, networkType: Int) = ifCurrent {
             var stateChanged = false
             observations.compute(subId) { _, old ->
                 val next = (old ?: Observation()).copy(dataConnectionState = state)
@@ -104,7 +121,7 @@ class SimRepository(
             if (stateChanged) onRadioChanged?.invoke("data_connection", subId)
         }
 
-        override fun onCallStateChanged(state: Int) {
+        override fun onCallStateChanged(state: Int) = ifCurrent {
             var stateChanged = false
             observations.compute(subId) { _, old ->
                 val next = (old ?: Observation()).copy(callState = state)
@@ -155,18 +172,37 @@ class SimRepository(
         )
     }
 
+    fun hasActiveCall(): Boolean =
+        observations.values.any {
+            it.callState == TelephonyManager.CALL_STATE_RINGING ||
+                it.callState == TelephonyManager.CALL_STATE_OFFHOOK
+        }
+
     fun hasPhonePermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
 
+    fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun canReadRadioDetails(): Boolean =
+        hasPhonePermission() &&
+            hasLocationPermission() &&
+            runCatching { context.getSystemService(LocationManager::class.java).isLocationEnabled }
+                .getOrDefault(false)
+
     @SuppressLint("MissingPermission")
     @Synchronized
     fun refresh(): List<SimLine> {
-        if (paused.get()) return emptyList()
+        if (closed || paused) return emptyList()
         if (!hasPhonePermission()) {
+            detachCallbacks()
+            observations.clear()
             AppState.update { it.copy(lines = emptyList(), status = "電話の権限が必要です") }
             return emptyList()
         }
+        if (!canReadRadioDetails()) clearRadioDetails()
         val infos = runCatching {
             subscriptionManager.activeSubscriptionInfoList
         }
@@ -175,74 +211,124 @@ class SimRepository(
             .sortedBy { it.simSlotIndex }
         val activeIds = infos.map { it.subscriptionId }.toSet()
         callbacks.keys.filterNot(activeIds::contains).forEach { subId ->
-            callbacks.remove(subId)?.let {
-                telephonyManager.createForSubscriptionId(subId).unregisterTelephonyCallback(it)
+            callbacks.remove(subId)?.let { callback ->
+                runCatching {
+                    telephonyManager
+                        .createForSubscriptionId(subId)
+                        .unregisterTelephonyCallback(callback)
+                }
             }
             observations.remove(subId)
         }
         infos.forEach { info ->
-            callbacks.computeIfAbsent(info.subscriptionId) { subId ->
-                LineCallback(subId).also {
-                    runCatching {
-                        telephonyManager
-                            .createForSubscriptionId(subId)
-                            .registerTelephonyCallback(executor, it)
-                    }
-                }
+            val subId = info.subscriptionId
+            if (subId in callbacks.keys) return@forEach
+            val callback = LineCallback(subId, generation)
+            runCatching {
+                telephonyManager
+                    .createForSubscriptionId(subId)
+                    .registerTelephonyCallback(executor, callback)
             }
+                .onSuccess { callbacks[subId] = callback }
+                .onFailure {
+                    DiagnosticLog.warn(
+                        context,
+                        "telephony_callback_failed",
+                        "回線通知を登録できません",
+                        mapOf("subId" to subId),
+                        it,
+                    )
+                }
         }
         val lines = infos.map { info ->
-            val o = observations[info.subscriptionId] ?: Observation()
-            val netMonsterRadio =
-                radioObservations[info.subscriptionId]?.takeIf {
-                    SystemClock.elapsedRealtime() - it.observedAtElapsed <= RADIO_OBSERVATION_TTL_MS
-                }
-            val mergedRadio =
-                SignalStrengthRadioFallback.merge(
-                    netMonsterRadio,
-                    o.signalSnapshot,
-                    o.networkType,
-                    o.inService,
-                )
-            SimLine(
-                subId = info.subscriptionId,
-                slotIndex = info.simSlotIndex,
-                displayName = info.displayName?.toString().orEmpty(),
-                carrierName = info.carrierName?.toString().orEmpty(),
-                signalLevel = o.level,
-                dbm = mergedRadio?.referenceDbm ?: o.dbm,
-                inService = o.inService,
-                serviceStateKnown = o.serviceStateKnown,
-                // LTEのアンカーしか見えない場合も、端末が示す詳細な通信方式を表示する。
-                networkType =
-                    netMonsterRadio?.technology?.takeUnless {
-                        it == "4G" && (o.networkType == "5G+" || o.networkType == "4G+")
-                    } ?: o.networkType.takeIf { it != "—" } ?: mergedRadio?.technology ?: "—",
-                radio = mergedRadio,
+            withObservation(
+                SimLine(
+                    subId = info.subscriptionId,
+                    slotIndex = info.simSlotIndex,
+                    displayName = info.displayName?.toString().orEmpty(),
+                    carrierName = info.carrierName?.toString().orEmpty(),
+                ),
             )
         }
+        val data = SubscriptionManager.getDefaultDataSubscriptionId()
+        val voice = SubscriptionManager.getDefaultVoiceSubscriptionId()
+        val sms = SubscriptionManager.getDefaultSmsSubscriptionId()
+        val ready = ShizukuBridge.isReady()
+        val granted = ready && ShizukuBridge.isGranted()
         AppState.update {
             it.copy(
                 lines = lines,
-                dataSubId = SubscriptionManager.getDefaultDataSubscriptionId(),
-                voiceSubId = SubscriptionManager.getDefaultVoiceSubscriptionId(),
-                smsSubId = SubscriptionManager.getDefaultSmsSubscriptionId(),
-                shizukuReady = ShizukuBridge.isReady(),
-                shizukuGranted = ShizukuBridge.isGranted(),
+                dataSubId = data,
+                voiceSubId = voice,
+                smsSubId = sms,
+                shizukuReady = ready,
+                shizukuGranted = granted,
             )
         }
         return lines
     }
 
-    /** NetMonsterは電話情報を同期的に読み取るため、メインスレッド以外から呼び出す。 */
-    fun refreshRadioDetails(activeSubIds: Set<Int>): Result<RadioRefreshResult> =
-        radioSource.read(activeSubIds).map { metrics ->
-            val before = activeSubIds.associateWith { radioObservations[it]?.withoutTimestamp() }
-            activeSubIds.forEach(radioObservations::remove)
-            radioObservations.putAll(metrics)
-            val after = activeSubIds.associateWith { radioObservations[it]?.withoutTimestamp() }
-            RadioRefreshResult(metrics, before != after)
+    private fun withObservation(line: SimLine): SimLine {
+        val observation = observations[line.subId] ?: Observation()
+        val netMonsterRadio =
+            radioObservations[line.subId]?.takeIf {
+                SystemClock.elapsedRealtime() - it.observedAtElapsed <= RADIO_OBSERVATION_TTL_MS
+            }
+        val radio =
+            SignalStrengthRadioFallback.merge(
+                netMonsterRadio,
+                observation.signalSnapshot,
+                observation.networkType,
+                observation.inService,
+            )
+        return line.copy(
+            signalLevel = observation.level,
+            dbm = radio?.referenceDbm ?: observation.dbm,
+            inService = observation.inService,
+            serviceStateKnown = observation.serviceStateKnown,
+            // LTEのアンカーしか見えない場合も端末が示す詳細な方式を表示する。
+            networkType =
+                netMonsterRadio?.technology?.takeUnless {
+                    it == "4G" &&
+                        (observation.networkType == "5G+" || observation.networkType == "4G+")
+                } ?: observation.networkType.takeIf { it != "—" } ?: radio?.technology ?: "—",
+            radio = radio,
+        )
+    }
+
+    /** 通知対象の回線だけを更新し、既定SIMや権限の再照会を避ける。 */
+    private fun publish(subId: Int) {
+        AppState.update { state ->
+            state.copy(
+                lines = state.lines.map { if (it.subId == subId) withObservation(it) else it },
+            )
         }
+    }
+
+    /** 取得中に一時停止や終了があった場合は古い結果を破棄する。 */
+    fun refreshRadioDetails(activeSubIds: Set<Int>): Result<RadioRefreshResult> {
+        val started =
+            synchronized(this) {
+                if (closed || paused || !canReadRadioDetails()) {
+                    return Result.failure(IllegalStateException("無線詳細の取得を保留中です"))
+                }
+                generation
+            }
+        return radioSource.read(activeSubIds).mapCatching { metrics ->
+            synchronized(this) {
+                check(!closed && !paused && started == generation && canReadRadioDetails()) {
+                    "無線詳細の取得を中断しました"
+                }
+                val before = activeSubIds.associateWith {
+                    radioObservations[it]?.withoutTimestamp()
+                }
+                activeSubIds.forEach(radioObservations::remove)
+                radioObservations.putAll(metrics)
+                val after = activeSubIds.associateWith { radioObservations[it]?.withoutTimestamp() }
+                RadioRefreshResult(metrics, before != after)
+            }
+        }
+    }
 
     fun clearRadioDetails() {
         radioObservations.clear()
@@ -250,18 +336,27 @@ class SimRepository(
 
     @Synchronized
     fun pause() {
-        paused.set(true)
-        unregister()
+        if (closed || paused) return
+        paused = true
+        detachCallbacks()
         observations.clear()
         radioObservations.clear()
     }
 
+    @Synchronized
     fun resume() {
-        paused.set(false)
+        if (!closed) paused = false
     }
 
     @Synchronized
-    fun unregister() {
+    fun close() {
+        closed = true
+        detachCallbacks()
+        observations.clear()
+    }
+
+    private fun detachCallbacks() {
+        generation++
         callbacks.forEach { (subId, callback) ->
             runCatching {
                 telephonyManager
@@ -270,10 +365,6 @@ class SimRepository(
             }
         }
         callbacks.clear()
-    }
-
-    private fun publish() {
-        if (!paused.get()) refresh()
     }
 
     private fun networkLabel(info: TelephonyDisplayInfo): String =

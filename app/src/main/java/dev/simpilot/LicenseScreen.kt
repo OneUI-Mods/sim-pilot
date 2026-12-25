@@ -2,6 +2,8 @@ package dev.simpilot
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
@@ -13,24 +15,26 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.widget.doAfterTextChanged
 import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,7 +99,10 @@ internal fun LicenseScreen(
                                 }
                             },
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, stringResource(android.R.string.copy))
+                            Icon(
+                                painterResource(R.drawable.ic_content_copy),
+                                stringResource(android.R.string.copy),
+                            )
                         }
                     }
                 },
@@ -131,29 +138,47 @@ private fun LicenseList(
             style = MaterialTheme.typography.bodyMedium,
         )
         if (licenseEntries.size >= 4) {
-            TextField(
-                value = query,
-                onValueChange = onQueryChange,
+            val changeQuery by rememberUpdatedState(onQueryChange)
+            val hint = stringResource(R.string.catalog_search)
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
                 shape = RoundedCornerShape(28.dp),
-                placeholder = { Text(stringResource(R.string.catalog_search)) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                trailingIcon = {
+                color = colors.surfaceContainerHigh,
+            ) {
+                Row(
+                    Modifier.heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant)
+                    AndroidView(
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                        factory = { context ->
+                            EditText(context).apply {
+                                background = null
+                                setPadding(0, 0, 0, 0)
+                                setSingleLine(true)
+                                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                                textSize = 16f
+                                doAfterTextChanged { changeQuery(it?.toString().orEmpty()) }
+                            }
+                        },
+                        update = { input ->
+                            input.hint = hint
+                            input.setTextColor(colors.onSurface.toArgb())
+                            input.setHintTextColor(colors.onSurfaceVariant.toArgb())
+                            if (input.text.toString() != query) {
+                                input.setText(query)
+                                input.setSelection(query.length)
+                            }
+                        },
+                    )
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) {
                             Icon(Icons.Rounded.Clear, stringResource(R.string.catalog_clear))
                         }
                     }
-                },
-                colors =
-                    TextFieldDefaults.colors(
-                        focusedContainerColor = colors.surfaceContainerHigh,
-                        unfocusedContainerColor = colors.surfaceContainerHigh,
-                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    ),
-            )
+                }
+            }
         }
         if (visible.isEmpty()) {
             Box(
@@ -193,7 +218,7 @@ private fun LicenseList(
                                 LicenseBadge(entry, false)
                             }
                             Icon(
-                                Icons.Rounded.ChevronRight,
+                                painterResource(R.drawable.ic_chevron_right),
                                 null,
                                 Modifier.size(20.dp),
                                 tint = colors.onSurfaceVariant,

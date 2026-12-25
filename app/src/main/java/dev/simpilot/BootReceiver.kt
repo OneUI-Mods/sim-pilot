@@ -18,6 +18,18 @@ class BootReceiver : BroadcastReceiver() {
         )
             return
 
+        val pending = goAsync()
+        val application = context.applicationContext
+        bootWorker.execute {
+            try {
+                handleBoot(application, action)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private fun handleBoot(context: Context, action: String) {
         val preferences = AppPreferences(context)
         if (action != Intent.ACTION_MY_PACKAGE_REPLACED && !preferences.startOnBoot) return
         val config = preferences.load()
@@ -53,5 +65,9 @@ class BootReceiver : BroadcastReceiver() {
                     )
                 }
         }
+    }
+
+    private companion object {
+        val bootWorker = BackgroundExecutors.serial("SimPilotBoot")
     }
 }

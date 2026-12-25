@@ -15,7 +15,8 @@ object ShizukuBridge {
                 }
                 .getOrDefault(false)
 
-    fun requestPermission(requestCode: Int) {
+    fun requestPermission(requestCode: Int): Result<Unit> = runCatching {
+        check(isReady()) { "Shizukuが切断されました" }
         Shizuku.requestPermission(requestCode)
     }
 
@@ -40,22 +41,25 @@ object ShizukuBridge {
         )
     }
 
-    fun setDefault(role: SimRole, subId: Int): Result<Unit> = runCatching {
-        check(isReady()) { "Shizukuが起動していません" }
-        check(isGranted()) { "Shizuku権限がありません" }
-        val response =
-            ShellUserServiceManager.requireService().setDefault(role.name.lowercase(), subId)
-        check(response.startsWith("OK:")) { "${role.label}切替に失敗: ${response.take(160)}" }
-        val deadline = SystemClock.elapsedRealtime() + VERIFY_TIMEOUT_MS
-        while (
-            SwitchAudit.currentDefault(role) != subId && SystemClock.elapsedRealtime() < deadline
-        ) {
-            Thread.sleep(VERIFY_INTERVAL_MS)
+    fun setDefault(role: SimRole, subId: Int, beforeCommand: () -> Unit = {}): Result<Unit> =
+        runCatching {
+            check(isReady()) { "Shizukuが起動していません" }
+            check(isGranted()) { "Shizuku権限がありません" }
+            val service = ShellUserServiceManager.requireService()
+            beforeCommand()
+            val response = service.setDefault(role.name.lowercase(), subId)
+            check(response.startsWith("OK:")) { "${role.label}切替に失敗: ${response.take(160)}" }
+            val deadline = SystemClock.elapsedRealtime() + VERIFY_TIMEOUT_MS
+            while (
+                SwitchAudit.currentDefault(role) != subId &&
+                    SystemClock.elapsedRealtime() < deadline
+            ) {
+                Thread.sleep(VERIFY_INTERVAL_MS)
+            }
+            check(SwitchAudit.currentDefault(role) == subId) {
+                "${role.label}切替の反映を確認できません（target=$subId, response=${response.take(120)}）"
+            }
         }
-        check(SwitchAudit.currentDefault(role) == subId) {
-            "${role.label}切替の反映を確認できません（target=$subId, response=${response.take(120)}）"
-        }
-    }
 
     fun mobileUsageBytes(subId: Int, startTime: Long, endTime: Long): Result<Long> = runCatching {
         check(isReady()) { "Shizukuが起動していません" }

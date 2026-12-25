@@ -40,4 +40,21 @@ class BackgroundExecutorsTest {
             worker.shutdownNow()
         }
     }
+
+    @Test
+    fun boundedQueueDoesNotRunOverflowWorkOnCaller() {
+        val worker = BackgroundExecutors.serial("BoundedLogTest", queueCapacity = 1)
+        val release = CountDownLatch(1)
+        try {
+            worker.execute { release.await(5, TimeUnit.SECONDS) }
+            worker.execute {}
+            assertThrows(java.util.concurrent.RejectedExecutionException::class.java) {
+                worker.execute { fail("呼び出し元では実行しない") }
+            }
+            assertEquals(1, worker.queue.size)
+        } finally {
+            release.countDown()
+            worker.shutdown()
+        }
+    }
 }

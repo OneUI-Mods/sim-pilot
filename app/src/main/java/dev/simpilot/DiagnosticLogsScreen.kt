@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,11 +77,23 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
     var loading by remember { mutableStateOf(false) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
 
+    var readError by remember { mutableStateOf<String?>(null) }
+
     fun refresh() {
+        if (loading) return
         scope.launch {
             loading = true
-            snapshot = withContext(Dispatchers.IO) { DiagnosticLogAccess.load(context) }
-            loading = false
+            readError = null
+            try {
+                snapshot =
+                    withContext(Dispatchers.IO) { DiagnosticLogAccess.load(context).getOrThrow() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                readError = "ログの読み込みに失敗しました · ${error.localizedMessage.orEmpty()}"
+            } finally {
+                loading = false
+            }
         }
     }
 
@@ -135,7 +148,10 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
                 },
             )
         }
-        if (!loading && visibleEntries.isEmpty()) {
+        readError?.let { message ->
+            item { Text(message, color = MaterialTheme.colorScheme.error) }
+        }
+        if (!loading && readError == null && visibleEntries.isEmpty()) {
             item {
                 Text(
                     "この条件のログはまだありません",

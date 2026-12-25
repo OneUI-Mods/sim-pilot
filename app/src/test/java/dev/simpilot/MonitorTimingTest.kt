@@ -105,4 +105,18 @@ class MonitorTimingTest {
             MonitorTiming.freshWakeStartedAt(wakeStartedAt = 10_001, cycleStartedAt = 10_000),
         )
     }
+
+    @Test
+    fun rapidRechecksReuseOnlyRecentSpeedForTheSameSubscription() {
+        val cache = SpeedProbeCache()
+        cache.record(1, 1_000, 8_000)
+        assertEquals(false, cache.due(1, 4_000))
+        assertEquals(8_000L, cache.recent(1, 4_000))
+        assertEquals(null, cache.recent(2, 4_000))
+        assertEquals(null, cache.recent(1, 16_000))
+        assertEquals(false, cache.due(1, 16_000))
+        assertEquals(true, cache.due(1, 31_000))
+        cache.record(1, 31_000, null)
+        assertEquals(false, cache.due(1, 34_000))
+    }
 }

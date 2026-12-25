@@ -1,19 +1,54 @@
 package dev.simpilot
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-class AppPreferences(context: Context) {
-    private val storageContext =
-        if (context.isDeviceProtectedStorage) {
-            context
-        } else {
-            context.createDeviceProtectedStorageContext().also {
-                it.moveSharedPreferencesFrom(context, PREFS_NAME)
+class AppPreferences private constructor(private val source: Context) {
+    private val storage = source.createDeviceProtectedStorageContext()
+    @Volatile private var prefs = storage.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val mutableConfig = MutableStateFlow(readConfig())
+    val config = mutableConfig.asStateFlow()
+    private val configListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key in CONFIG_KEYS)
+            synchronized(this) {
+                mutableConfig.value = readConfig()
             }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(configListener)
+    }
+
+    @Synchronized
+    fun migrateIfUnlocked() {
+        if (!storage.getSystemService(UserManager::class.java).isUserUnlocked) return
+        if (prefs.getBoolean(MIGRATION_DONE, false)) return
+        // 既に端末保護領域で設定済みなら、古い設定で上書きしない。
+        if (prefs.all.isEmpty()) {
+            if (!storage.moveSharedPreferencesFrom(source, PREFS_NAME)) return
+            prefs.unregisterOnSharedPreferenceChangeListener(configListener)
+            prefs = storage.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.registerOnSharedPreferenceChangeListener(configListener)
         }
-    private val prefs = storageContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(MIGRATION_DONE, true).apply()
+        mutableConfig.value = readConfig()
+    }
+
+    fun load(): MonitorConfig = config.value
+
+    @Synchronized
+    fun updateConfig(change: (MonitorConfig) -> MonitorConfig): MonitorConfig {
+        val latest = readConfig()
+        val next = change(latest)
+        if (next != latest) save(next)
+        mutableConfig.value = next
+        return next
+    }
 
     var startOnBoot: Boolean
         get() = prefs.getBoolean("start_on_boot", true)
@@ -21,7 +56,7 @@ class AppPreferences(context: Context) {
             prefs.edit().putBoolean("start_on_boot", value).apply()
         }
 
-    fun load(): MonitorConfig {
+    private fun readConfig(): MonitorConfig {
         val qualityV2 = prefs.getBoolean("quality_v2", false)
         return MonitorConfig(
             enabled = prefs.getBoolean("enabled", false),
@@ -43,7 +78,7 @@ class AppPreferences(context: Context) {
         )
     }
 
-    fun save(config: MonitorConfig) {
+    private fun save(config: MonitorConfig) {
         prefs
             .edit()
             .putBoolean("enabled", config.enabled)
@@ -156,6 +191,55 @@ class AppPreferences(context: Context) {
         get() = prefs.getLong("last_switch_at", 0L)
         set(value) = prefs.edit().putLong("last_switch_at", value).apply()
 
+    val lastManualSwitchAt: Long
+        get() = prefs.getLong("last_manual_switch_at", Long.MIN_VALUE)
+
+    @Synchronized
+    fun recordManualSwitch(now: Long) {
+        prefs
+            .edit()
+            .putLong("last_manual_switch_at", now)
+            .putLong("last_switch_at", now)
+            .remove(TRANSACTION_ID)
+            .remove(ORIGINAL_SIM)
+            .remove(CANDIDATE_SIM)
+            .apply()
+    }
+
+    @Synchronized
+    internal fun pendingTransaction(): SwitchTransaction? {
+        val id = prefs.getString(TRANSACTION_ID, null) ?: return null
+        return SwitchTransaction(
+            prefs.getInt(ORIGINAL_SIM, -1),
+            prefs.getInt(CANDIDATE_SIM, -1),
+            id,
+        )
+    }
+
+    @Synchronized
+    internal fun beginTransaction(transaction: SwitchTransaction): Boolean {
+        if (pendingTransaction() != null) return false
+        return prefs
+            .edit()
+            .putString(TRANSACTION_ID, transaction.id)
+            .putInt(ORIGINAL_SIM, transaction.originalSubId)
+            .putInt(CANDIDATE_SIM, transaction.candidateSubId)
+            .commit()
+    }
+
+    @Synchronized
+    internal fun completeTransaction(transaction: SwitchTransaction, keptAt: Long?): Boolean {
+        if (pendingTransaction() != transaction) return false
+        val previous = lastSwitchAt
+        val editor = prefs.edit().remove(TRANSACTION_ID).remove(ORIGINAL_SIM).remove(CANDIDATE_SIM)
+        if (keptAt != null) editor.putLong("last_switch_at", keptAt)
+        if (editor.commit()) return true
+        // 書き込み失敗時もメモリ上では変更されるため、復帰に必要な情報を戻す。
+        lastSwitchAt = previous
+        beginTransaction(transaction)
+        return false
+    }
+
     fun observedDefault(role: SimRole): Int? {
         val key = "audit_observed_${role.name.lowercase()}"
         return if (prefs.contains(key)) prefs.getInt(key, -1) else null
@@ -203,6 +287,44 @@ class AppPreferences(context: Context) {
         }
 
     companion object {
+        private const val TRANSACTION_ID = "temporary_switch_id"
+        private const val ORIGINAL_SIM = "temporary_original"
+        private const val CANDIDATE_SIM = "temporary_candidate"
+        private const val MIGRATION_DONE = "device_storage_migrated"
+        private val CONFIG_KEYS =
+            setOf(
+                "enabled",
+                "follow_voice",
+                "follow_sms",
+                "wifi_restore_enabled",
+                "wifi_data_enabled",
+                "wifi_data_sub_id",
+                "wifi_voice_enabled",
+                "wifi_voice_sub_id",
+                "wifi_sms_enabled",
+                "wifi_sms_sub_id",
+                "interval",
+                "latency",
+                "speed",
+                "weak_signal_dbm",
+                "quality_v2",
+                "failures",
+                "cooldown",
+            )
+        private var instance: AppPreferences? = null
+
+        @Synchronized
+        operator fun invoke(context: Context): AppPreferences {
+            val shared =
+                instance
+                    ?: AppPreferences(
+                            context.applicationContext,
+                        )
+                        .also { instance = it }
+            shared.migrateIfUnlocked()
+            return shared
+        }
+
         private const val PREFS_NAME = "sim_pilot"
         private const val UNLOCK_DEDUP_MS = 5_000L
         private val unlockCheckLock = Any()

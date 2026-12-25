@@ -133,4 +133,11 @@ class NetstatsDumpParserTest {
                 .trimIndent()
         assertEquals(0L, NetstatsDumpParser.parseMobileUsageBytes(dump, 1, 0L, 3_600_000L))
     }
+
+    @Test
+    fun missingAggregateSectionIsUnavailableInsteadOfZeroUsage() {
+        assertEquals(null, NetstatsDumpParser.parseMobileUsageBytes("UID stats:", 1, 0, 5000))
+        assertEquals(null, NetstatsDumpParser.parseMobileUsageBytes("", 1, 0, 5000))
+        assertEquals(0L, NetstatsDumpParser.parseMobileUsageBytes("Xt stats:", 1, 0, 5000))
+    }
 }

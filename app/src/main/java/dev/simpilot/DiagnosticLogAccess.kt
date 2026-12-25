@@ -3,7 +3,9 @@ package dev.simpilot
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -35,12 +37,13 @@ object DiagnosticLogAccess {
     private val allowedName =
         Regex("sim-pilot-(?:current)\\.jsonl|sim-pilot\\.[1-9][0-9]*\\.jsonl(?:\\.gz)?")
 
-    fun load(context: Context, maxEntries: Int = 160): DiagnosticLogSnapshot {
-        val files = files(context)
-        val current = files.firstOrNull { it.name == CURRENT_FILE }
-        val entries = current?.let { readRecent(it, maxEntries) }.orEmpty()
-        return DiagnosticLogSnapshot(entries, files.size, files.sumOf(File::length))
-    }
+    fun load(context: Context, maxEntries: Int = 160): Result<DiagnosticLogSnapshot> =
+        retryLogRead {
+            val files = files(context)
+            val current = files.firstOrNull { it.name == CURRENT_FILE }
+            val entries = current?.let { readRecent(it, maxEntries, ::parseEntry) }.orEmpty()
+            DiagnosticLogSnapshot(entries, files.size, files.sumOf(File::length))
+        }
 
     fun exportZip(context: Context, uri: Uri): Result<DiagnosticExportResult> = runCatching {
         val files = files(context)
@@ -92,22 +95,38 @@ object DiagnosticLogAccess {
         return File(DiagnosticLog.directory(context), name).takeIf(File::isFile)
     }
 
-    private fun readRecent(file: File, maxEntries: Int): List<DiagnosticLogEntry> {
-        val text =
-            RandomAccessFile(file, "r").use { input ->
-                val start = (input.length() - MAX_RECENT_BYTES).coerceAtLeast(0)
-                input.seek(start)
-                if (start > 0) input.readLine()
-                val remaining = (input.length() - input.filePointer).toInt().coerceAtLeast(0)
-                ByteArray(remaining).also(input::readFully).toString(Charsets.UTF_8)
+    /** 末尾からブロック単位で読み、必要な有効行がそろったら打ち切る。 */
+    internal fun <T : Any> readRecent(file: File, maxEntries: Int, parse: (String) -> T?): List<T> {
+        if (maxEntries <= 0) return emptyList()
+        return RandomAccessFile(file, "r").use { input ->
+            val entries = mutableListOf<T>()
+            val block = ByteArray(DEFAULT_BUFFER_SIZE)
+            val reversed = ByteArrayOutputStream()
+            var cursor = input.length()
+            val start = (cursor - MAX_RECENT_BYTES).coerceAtLeast(0L)
+            fun consumeLine() {
+                if (reversed.size() == 0) return
+                val bytes = reversed.toByteArray()
+                reversed.reset()
+                bytes.reverse()
+                val line = bytes.toString(Charsets.UTF_8).trimEnd('\r')
+                if (line.isNotBlank()) parse(line)?.let(entries::add)
             }
-        return text
-            .lineSequence()
-            .filter(String::isNotBlank)
-            .mapNotNull(::parseEntry)
-            .toList()
-            .takeLast(maxEntries)
-            .asReversed()
+            while (cursor > start && entries.size < maxEntries) {
+                val length = minOf(block.size.toLong(), cursor - start).toInt()
+                cursor -= length
+                input.seek(cursor)
+                input.readFully(block, 0, length)
+                for (index in length - 1 downTo 0) {
+                    if (block[index] == '\n'.code.toByte()) {
+                        consumeLine()
+                        if (entries.size == maxEntries) break
+                    } else reversed.write(block[index].toInt())
+                }
+            }
+            if (cursor == 0L && entries.size < maxEntries) consumeLine()
+            entries
+        }
     }
 
     private fun parseEntry(raw: String): DiagnosticLogEntry? = runCatching {
@@ -164,5 +183,14 @@ object DiagnosticLogAccess {
 
     private fun MutableList<String>.addValue(label: String, value: Any?) {
         if (value != null && value.toString().isNotBlank()) add("$label $value")
+    }
+}
+
+/** ローテーションと重なった場合は、一覧の取得から一度だけやり直す。 */
+internal fun <T> retryLogRead(read: () -> T): Result<T> = runCatching {
+    try {
+        read()
+    } catch (_: IOException) {
+        read()
     }
 }

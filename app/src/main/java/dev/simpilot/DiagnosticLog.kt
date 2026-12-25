@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.RejectedExecutionException
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import org.json.JSONObject
@@ -23,8 +24,9 @@ object DiagnosticLog {
     private const val ARCHIVE_REPAIR_MARKER = ".nul-repair-v1.done"
     private const val MAX_FILE_BYTES = 8L * 1024L * 1024L
     private const val MAX_ARCHIVES = 16
-    private val lock = Any()
-    @Volatile private var storagePrepared = false
+    private val writer =
+        BackgroundExecutors.serial("SimPilotDiagnostics", daemon = true, queueCapacity = 512)
+    private var storagePrepared = false
 
     fun info(
         context: Context,
@@ -59,12 +61,37 @@ object DiagnosticLog {
         fields: Map<String, Any?>,
         error: Throwable?,
     ) {
+        val application = context.applicationContext
+        val timestamp = OffsetDateTime.now()
+        val capturedFields = fields.toMap()
+        try {
+            writer.execute {
+                runCatching {
+                    append(application, timestamp, level, event, message, capturedFields, error)
+                }
+                    .onFailure { Log.e(TAG, "診断ログの書き込みに失敗", it) }
+            }
+        } catch (_: RejectedExecutionException) {
+            // 混雑時にも呼び出し元で圧縮や書き込みを実行しない。
+            Log.w(TAG, "診断ログのキューが満杯のため記録を省略: $event")
+        }
+    }
+
+    private fun append(
+        context: Context,
+        timestamp: OffsetDateTime,
+        level: String,
+        event: String,
+        message: String,
+        fields: Map<String, Any?>,
+        error: Throwable?,
+    ) {
         val line =
             JSONObject()
                 .apply {
                     put(
                         "timestamp",
-                        OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                        timestamp.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
                     )
                     put("level", level)
                     put("event", event)
@@ -88,19 +115,14 @@ object DiagnosticLog {
             else -> Log.i(TAG, "$event: $message")
         }
 
-        runCatching {
-            synchronized(lock) {
-                val directory = directory(context).apply { mkdirs() }
-                withProcessSafeLock(directory) {
-                    prepareStorage(directory)
-                    val current = File(directory, CURRENT_FILE)
-                    val bytes = line.toByteArray(Charsets.UTF_8)
-                    if (current.length() + bytes.size > MAX_FILE_BYTES) rotate(directory, current)
-                    FileOutputStream(current, true).use { it.write(bytes) }
-                }
-            }
+        val directory = directory(context).apply { mkdirs() }
+        withProcessSafeLock(directory) {
+            prepareStorage(directory)
+            val current = File(directory, CURRENT_FILE)
+            val bytes = line.toByteArray(Charsets.UTF_8)
+            if (current.length() + bytes.size > MAX_FILE_BYTES) rotate(directory, current)
+            FileOutputStream(current, true).use { it.write(bytes) }
         }
-            .onFailure { Log.e(TAG, "diagnostic log write failed", it) }
     }
 
     private fun prepareStorage(directory: File) {

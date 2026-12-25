@@ -14,7 +14,7 @@ internal object NetstatsDumpParser {
         subId: Int,
         startTimeMs: Long,
         endTimeMs: Long,
-    ): Long {
+    ): Long? {
         val subscription = Regex("""\bsubId=$subId\b""")
         val firstBucket = startTimeMs / 3_600_000L * 3_600L
         val endSeconds = (endTimeMs + 999L) / 1_000L
@@ -55,6 +55,7 @@ internal object NetstatsDumpParser {
                     (match.groupValues[3].toLongOrNull() ?: 0L)
         }
         // 対象回線がXtにあれば、期間内の通信量がゼロでもDevの値は使わない。
+        if (section == null) return null
         val total = if (xt.hasMatchingIdentity) xt.bytes else dev.bytes
         check(total >= 0) { "Invalid netstats total" }
         return total

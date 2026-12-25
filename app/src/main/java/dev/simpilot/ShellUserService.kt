@@ -94,6 +94,7 @@ class ShellUserService : IShellService.Stub {
     private fun usageFromNetstatsDump(subId: Int, startTime: Long, endTime: Long): Long {
         val output = runRawCommand("/system/bin/dumpsys", "netstats", "--full")
         return NetstatsDumpParser.parseMobileUsageBytes(output, subId, startTime, endTime)
+            ?: error("通信量の集計セクションがありません")
     }
 
     private fun resolution(): BackendResolution {

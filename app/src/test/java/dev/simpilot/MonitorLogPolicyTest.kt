@@ -43,4 +43,26 @@ class MonitorLogPolicyTest {
         assertTrue(signalSummary.shouldLog)
         assertEquals(1, signalSummary.suppressedSinceLastEntry)
     }
+
+    @Test
+    fun measurementFluctuationsDoNotChangeTheDecisionKey() {
+        val gate = RepeatedStateLogGate(60_000)
+        fun key(latency: Long, speed: Long): DecisionKey {
+            val sample = QualitySample(true, true, 4, -90, true, latency, speed)
+            return DecisionKey(
+                1,
+                2,
+                AutoSwitchDecider.assess(sample, MonitorConfig()).verdict,
+                LatencyStatus.SUCCESS,
+                CallState.IDLE,
+                false,
+                false,
+                0,
+                false,
+            )
+        }
+        assertTrue(gate.evaluate(key(50, 8_000), 1000).shouldLog)
+        assertFalse(gate.evaluate(key(100, 9_000), 2000).shouldLog)
+        assertTrue(gate.evaluate(key(100, 80), 3000).shouldLog)
+    }
 }

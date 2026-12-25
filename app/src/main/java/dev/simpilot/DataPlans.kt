@@ -130,9 +130,16 @@ object DataPlanPolicy {
 
     fun candidateHasClearAdvantage(current: DataUsageState?, candidate: DataUsageState?): Boolean {
         if (current?.available != true || candidate?.available != true) return false
-        val ratioGain = candidate.remainingRatio - current.remainingRatio
-        val byteGain = candidate.remainingBytes - current.remainingBytes
-        return ratioGain >= 0.15 && byteGain >= 500L * MB
+        if (candidate.remainingBytes - current.remainingBytes < CAPACITY_STEP_BYTES) return false
+        if (candidate.capacityBytes <= 0 || current.capacityBytes <= 0) return false
+        // バイト数の積は Long の上限を超えるため、多倍長整数で差を正確に比較する。
+        val currentCapacity = current.capacityBytes.toBigInteger()
+        val candidateCapacity = candidate.capacityBytes.toBigInteger()
+        val difference =
+            candidate.remainingBytes.toBigInteger() * currentCapacity -
+                current.remainingBytes.toBigInteger() * candidateCapacity
+        return difference * 100.toBigInteger() >=
+            currentCapacity * candidateCapacity * 15.toBigInteger()
     }
 
     fun epochMillisToDay(epochMillis: Long): Long =
@@ -141,3 +148,7 @@ object DataPlanPolicy {
 
 const val MB = 1_000_000L
 const val GB = 1_000_000_000L
+internal const val CAPACITY_STEP_BYTES = 500L * MB
+
+internal fun capacitySteps(bytes: Long): Int =
+    ((bytes + CAPACITY_STEP_BYTES / 2) / CAPACITY_STEP_BYTES).toInt()

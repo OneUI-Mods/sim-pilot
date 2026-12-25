@@ -58,4 +58,24 @@ class RadioIntelligenceTest {
         assertEquals(10, result.penalty)
         assertTrue(result.reasons.any { it.contains("5回/2分") })
     }
+
+    @Test
+    fun nsaBandUsesTheRepresentativeCellTechnology() {
+        val anchor =
+            RadioMetrics(
+                "5G NSA",
+                true,
+                2,
+                0,
+                1,
+                bandNumber = 3,
+                observedAtElapsed = 1,
+                primaryTechnology = "LTE",
+            )
+        assertEquals("B3", anchor.bandLabel)
+        assertEquals(
+            "n78",
+            anchor.copy(primaryTechnology = "NR", bandNumber = 78).bandLabel,
+        )
+    }
 }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,6 +19,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -46,25 +48,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.CellTower
-import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -84,7 +76,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -103,9 +94,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,7 +106,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.LocalDate
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -125,6 +123,10 @@ import rikka.shizuku.Shizuku
 class MainActivity : ComponentActivity() {
     private lateinit var repository: SimRepository
     private val binderListener = Shizuku.OnBinderReceivedListener { refresh() }
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        ShellUserServiceManager.reset()
+        refresh()
+    }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -158,6 +160,7 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         repository = SimRepository(this, mainExecutor)
+        Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
         Shizuku.addRequestPermissionResultListener(permissionListener)
         setContent {
@@ -177,9 +180,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeBinderReceivedListener(binderListener)
         Shizuku.removeRequestPermissionResultListener(permissionListener)
-        repository.unregister()
+        repository.close()
         super.onDestroy()
     }
 
@@ -303,9 +307,18 @@ private fun SimPilotApp(
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    var snapshot by remember { mutableStateOf(AppState.current()) }
-    var config by remember { mutableStateOf(AppPreferences(context).load()) }
-    var plans by remember { mutableStateOf(AppPreferences(context).loadPlans()) }
+    val preferences = remember(context) { AppPreferences(context) }
+    val snapshot by AppState.snapshot.collectAsStateWithLifecycle()
+    val config by preferences.config.collectAsStateWithLifecycle()
+    var plans by remember { mutableStateOf(preferences.loadPlans()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var locationGranted by remember { mutableStateOf(repository.hasLocationPermission()) }
+    var phoneGranted by remember { mutableStateOf(repository.hasPhonePermission()) }
+    fun refreshPermissions() {
+        locationGranted = repository.hasLocationPermission()
+        phoneGranted = repository.hasPhonePermission()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refreshPermissions() }
     var appPage by rememberSaveable { mutableStateOf(AppPage.HOME) }
     var appBackProgress by remember { mutableStateOf(0f) }
     var appBackDirection by remember { mutableStateOf(1f) }
@@ -320,23 +333,20 @@ private fun SimPilotApp(
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) {
+            refreshPermissions()
             repository.refresh()
         }
 
-    DisposableEffect(Unit) {
-        val listener: (AppSnapshot) -> Unit = { snapshot = it }
-        AppState.addListener(listener)
-        onDispose { AppState.removeListener(listener) }
-    }
-
     LaunchedEffect(Unit) {
-        if (config.needsService()) MonitorService.start(context, reason = "ui_opened")
+        if (preferences.load().needsService()) MonitorService.start(context, reason = "ui_opened")
         val missing = buildList {
             if (
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
                     PackageManager.PERMISSION_GRANTED
             ) {
                 add(Manifest.permission.READ_PHONE_STATE)
+            }
+            if (!repository.hasLocationPermission()) {
                 add(Manifest.permission.ACCESS_COARSE_LOCATION)
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
             }
@@ -397,40 +407,54 @@ private fun SimPilotApp(
             }
     }
 
-    LaunchedEffect(appPage, radioRefreshToken, snapshot.lines.map { it.subId }) {
-        if (appPage != AppPage.RADIO) return@LaunchedEffect
-        while (true) {
-            val activeSubIds = AppState.current().lines.mapTo(linkedSetOf()) { it.subId }
-            if (activeSubIds.isNotEmpty()) {
-                radioRefreshing = true
-                val result =
-                    withContext(Dispatchers.IO) { repository.refreshRadioDetails(activeSubIds) }
-                result.onSuccess { refresh ->
-                    val linesBySubId = AppState.current().lines.associateBy { it.subId }
-                    refresh.metrics.forEach { (subId, radio) ->
-                        DiagnosticLog.info(
-                            context,
-                            "radio_page_snapshot",
-                            "無線ページでNetMonster Coreの全取得値を保存",
-                            mapOf(
-                                "source" to "radio_page_5s",
-                                "subId" to subId,
-                                "name" to linesBySubId[subId]?.title,
-                                "radioDetails" to radio.logValue(),
-                            ),
-                        )
+    LaunchedEffect(
+        lifecycle,
+        appPage,
+        radioRefreshToken,
+        locationGranted,
+        phoneGranted,
+        snapshot.lines.map { it.subId },
+    ) {
+        if (appPage != AppPage.RADIO || !locationGranted || !phoneGranted) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                while (true) {
+                    val activeSubIds = AppState.current().lines.mapTo(linkedSetOf()) { it.subId }
+                    if (activeSubIds.isNotEmpty() && repository.canReadRadioDetails()) {
+                        radioRefreshing = true
+                        val result =
+                            withContext(Dispatchers.IO) {
+                                repository.refreshRadioDetails(activeSubIds)
+                            }
+                        result.onSuccess { refresh ->
+                            val linesBySubId = AppState.current().lines.associateBy { it.subId }
+                            refresh.metrics.forEach { (subId, radio) ->
+                                DiagnosticLog.info(
+                                    context,
+                                    "radio_page_snapshot",
+                                    "無線ページでNetMonster Coreの全取得値を保存",
+                                    mapOf(
+                                        "source" to "radio_page_5s",
+                                        "subId" to subId,
+                                        "name" to linesBySubId[subId]?.title,
+                                        "radioDetails" to radio.logValue(),
+                                    ),
+                                )
+                            }
+                        }
+                        repository.refresh()
+                        radioRefreshing = false
                     }
+                    delay(5_000)
                 }
-                repository.refresh()
+            } finally {
                 radioRefreshing = false
             }
-            delay(5_000)
         }
     }
 
-    fun persist(next: MonitorConfig) {
-        config = next
-        AppPreferences(context).save(next)
+    fun persist(change: MonitorConfig.() -> MonitorConfig) {
+        val next = preferences.updateConfig(change)
         DiagnosticLog.info(
             context,
             "config_changed",
@@ -460,7 +484,7 @@ private fun SimPilotApp(
 
     fun persistPlans(next: List<SimPlanConfig>) {
         plans = next
-        AppPreferences(context).savePlans(next)
+        preferences.savePlans(next)
         DiagnosticLog.info(
             context,
             "data_plans_changed",
@@ -470,7 +494,29 @@ private fun SimPilotApp(
                     next.filter { it.enabled }.joinToString(",") { it.subId.toString() },
             ),
         )
-        if (config.needsService()) MonitorService.start(context, reason = "data_plans_changed")
+        if (preferences.load().needsService())
+            MonitorService.start(context, reason = "data_plans_changed")
+    }
+
+    fun requestShizukuPermission() {
+        ShizukuBridge.requestPermission(REQUEST_SHIZUKU).onFailure { error ->
+            val ready = ShizukuBridge.isReady()
+            AppState.update {
+                it.copy(
+                    shizukuReady = ready,
+                    shizukuGranted = false,
+                    backendChecked = false,
+                    supportedRoles = emptySet(),
+                    status = "Shizukuの権限を要求できません",
+                )
+            }
+            DiagnosticLog.warn(
+                context,
+                "permission_request_failed",
+                "Shizukuの権限要求に失敗",
+                error = error,
+            )
+        }
     }
 
     fun switch(role: SimRole, subId: Int) {
@@ -479,7 +525,7 @@ private fun SimPilotApp(
             return
         }
         if (!snapshot.shizukuGranted) {
-            if (snapshot.shizukuReady) ShizukuBridge.requestPermission(REQUEST_SHIZUKU)
+            if (snapshot.shizukuReady) requestShizukuPermission()
             return
         }
         scope.launch {
@@ -487,15 +533,21 @@ private fun SimPilotApp(
             val lines = snapshot.lines
             val result =
                 withContext(Dispatchers.IO) {
-                    switchAudit.begin(role, subId, "ui_manual", lines)
-                    ShizukuBridge.setDefault(role, subId).also {
-                        switchAudit.result(role, subId, "ui_manual", it)
+                    synchronized(SwitchAudit.commandLock) {
+                        switchAudit.begin(role, subId, "ui_manual", lines)
+                        ShizukuBridge.setDefault(role, subId).also {
+                            switchAudit.result(role, subId, "ui_manual", it)
+                        }
                     }
                 }
             if (result.isSuccess) {
-                if (role == SimRole.DATA)
-                    AppPreferences(context).lastSwitchAt = System.currentTimeMillis()
-                AppState.update { it.copy(status = "${role.label}を切り替えました") }
+                val switchedAt = preferences.lastSwitchAt
+                AppState.update {
+                    it.copy(
+                        status = "${role.label}を切り替えました",
+                        lastSwitchAt = if (role == SimRole.DATA) switchedAt else it.lastSwitchAt,
+                    )
+                }
                 delay(700)
                 val refreshed = repository.refresh()
                 switchAudit.observe("ui_manual_result", refreshed)
@@ -569,7 +621,7 @@ private fun SimPilotApp(
                                 Hero(
                                     snapshot,
                                     config,
-                                    hasPhonePermission = repository.hasPhonePermission(),
+                                    hasPhonePermission = phoneGranted,
                                     onOpenPermissions = {
                                         context.startActivity(
                                             Intent(
@@ -585,8 +637,7 @@ private fun SimPilotApp(
                                     ShizukuCard(
                                         ready = snapshot.shizukuReady,
                                         onRequest = {
-                                            if (snapshot.shizukuReady)
-                                                ShizukuBridge.requestPermission(REQUEST_SHIZUKU)
+                                            if (snapshot.shizukuReady) requestShizukuPermission()
                                             else
                                                 runCatching {
                                                     val launch =
@@ -713,6 +764,24 @@ private fun SimPilotApp(
                         RadioDetailsPage(
                             lines = snapshot.lines,
                             refreshing = radioRefreshing,
+                            locationGranted = locationGranted,
+                            onLocationPermission = {
+                                if (initialPermissionsRequested) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null),
+                                        ),
+                                    )
+                                } else {
+                                    permissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                        ),
+                                    )
+                                }
+                            },
                             onRefresh = { radioRefreshToken++ },
                         )
                     AppPage.SETTINGS ->
@@ -761,7 +830,7 @@ private fun AppNavigationBar(
         NavigationBarItem(
             selected = selected == AppPage.RADIO,
             onClick = { onSelected(AppPage.RADIO) },
-            icon = { Icon(Icons.Rounded.CellTower, null) },
+            icon = { Icon(painterResource(R.drawable.ic_cell_tower), null) },
             label = { Text("無線") },
         )
         NavigationBarItem(
@@ -795,7 +864,7 @@ private fun Hero(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(color = colors.onPrimary.copy(alpha = 0.17f), shape = CircleShape) {
                         Icon(
-                            Icons.Rounded.SwapHoriz,
+                            painterResource(R.drawable.ic_swap_horiz),
                             null,
                             tint = colors.onPrimary,
                             modifier = Modifier.padding(10.dp).size(26.dp),
@@ -856,7 +925,11 @@ private fun ShizukuCard(ready: Boolean, onRequest: () -> Unit) {
         shape = RoundedCornerShape(22.dp),
     ) {
         Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.onErrorContainer)
+            Icon(
+                painterResource(R.drawable.ic_shield),
+                null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -878,7 +951,7 @@ private fun AutoCard(
     config: MonitorConfig,
     running: Boolean,
     backend: String,
-    onChange: (MonitorConfig) -> Unit,
+    onChange: (MonitorConfig.() -> MonitorConfig) -> Unit,
     onTest: () -> Unit,
 ) {
     val container by
@@ -893,7 +966,7 @@ private fun AutoCard(
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Bolt, null)
+                Icon(painterResource(R.drawable.ic_bolt), null)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -908,7 +981,7 @@ private fun AutoCard(
                 }
                 Switch(
                     checked = config.enabled,
-                    onCheckedChange = { onChange(config.copy(enabled = it)) },
+                    onCheckedChange = { onChange { copy(enabled = it) } },
                 )
             }
             AnimatedVisibility(config.enabled) {
@@ -917,10 +990,10 @@ private fun AutoCard(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f),
                     )
                     FollowSwitch("通話もデータSIMに追従", config.followVoice) {
-                        onChange(config.copy(followVoice = it))
+                        onChange { copy(followVoice = it) }
                     }
                     FollowSwitch("メッセージもデータSIMに追従", config.followSms) {
-                        onChange(config.copy(followSms = it))
+                        onChange { copy(followSms = it) }
                     }
                     Text(
                         "追従はそれぞれ独立。OFFなら現在のSIMを維持します。",
@@ -940,7 +1013,7 @@ private fun AutoCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    Icons.Rounded.Shield,
+                    painterResource(R.drawable.ic_shield),
                     null,
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -976,9 +1049,9 @@ private fun RoleCard(
 ) {
     val icon =
         when (role) {
-            SimRole.DATA -> Icons.Rounded.DataUsage
-            SimRole.VOICE -> Icons.Rounded.Phone
-            SimRole.SMS -> Icons.AutoMirrored.Rounded.Message
+            SimRole.DATA -> painterResource(R.drawable.ic_data_usage)
+            SimRole.VOICE -> rememberVectorPainter(Icons.Rounded.Phone)
+            SimRole.SMS -> painterResource(R.drawable.ic_message)
         }
     Card(
         modifier,
@@ -1044,7 +1117,7 @@ private fun QualityCard(snapshot: AppSnapshot) {
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.CellTower, null)
+                Icon(painterResource(R.drawable.ic_cell_tower), null)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     "直近の品質",
@@ -1170,6 +1243,8 @@ private fun signalText(level: Int) = if (level < 0) "取得中" else "電波 $le
 private fun RadioDetailsPage(
     lines: List<SimLine>,
     refreshing: Boolean,
+    locationGranted: Boolean,
+    onLocationPermission: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     var selectedSubId by remember { mutableStateOf(lines.firstOrNull()?.subId ?: -1) }
@@ -1205,8 +1280,15 @@ private fun RadioDetailsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = onRefresh, enabled = !refreshing) {
+                    IconButton(onClick = onRefresh, enabled = !refreshing && locationGranted) {
                         Icon(Icons.Rounded.Refresh, if (refreshing) "更新中" else "今すぐ更新")
+                    }
+                }
+            }
+            if (!locationGranted) {
+                item {
+                    FilledTonalButton(onClick = onLocationPermission) {
+                        Text("セルの詳細を表示するため、正確な位置情報を許可")
                     }
                 }
             }
@@ -1404,7 +1486,7 @@ private fun SettingsPageScreen(
     voiceSubId: Int,
     smsSubId: Int,
     plans: List<SimPlanConfig>,
-    onChange: (MonitorConfig) -> Unit,
+    onChange: (MonitorConfig.() -> MonitorConfig) -> Unit,
     onPlansChange: (List<SimPlanConfig>) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1502,18 +1584,18 @@ private fun SettingsPageScreen(
                             }
                         }
                         item {
-                            SettingsCategory(Icons.Rounded.CellTower, "通信品質", "電波・速度・遅延・切替感度") {
+                            SettingsCategory(R.drawable.ic_cell_tower, "通信品質", "電波・速度・遅延・切替感度") {
                                 page = SettingsPage.QUALITY
                             }
                         }
                         item {
-                            SettingsCategory(Icons.Rounded.Wifi, "Wi-Fi接続時", "切替停止と既定SIMへの復帰") {
+                            SettingsCategory(R.drawable.ic_wifi, "Wi-Fi接続時", "切替停止と既定SIMへの復帰") {
                                 page = SettingsPage.WIFI
                             }
                         }
                         item {
                             SettingsCategory(
-                                Icons.Rounded.DataUsage,
+                                R.drawable.ic_data_usage,
                                 "データプラン",
                                 "SIM別容量・期間・povoトッピング",
                             ) {
@@ -1522,7 +1604,7 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingsCategory(
-                                Icons.Rounded.DataUsage,
+                                R.drawable.ic_data_usage,
                                 "診断ログ",
                                 "無線・判定・切替履歴の表示とZIP保存",
                             ) {
@@ -1530,7 +1612,7 @@ private fun SettingsPageScreen(
                             }
                         }
                         item {
-                            SettingsCategory(Icons.Rounded.Bolt, "バッテリー最適化", "バックグラウンド監視の制限を確認") {
+                            SettingsCategory(R.drawable.ic_bolt, "バッテリー最適化", "バックグラウンド監視の制限を確認") {
                                 context.startActivity(
                                     Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
                                 )
@@ -1541,7 +1623,7 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingsCategory(
-                                Icons.Rounded.Shield,
+                                R.drawable.ic_shield,
                                 stringResource(R.string.catalog_title),
                                 stringResource(R.string.catalog_summary, licenseEntries.size),
                             ) {
@@ -1561,7 +1643,7 @@ private fun SettingsPageScreen(
                                     verticalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Wifi, null)
+                                        Icon(painterResource(R.drawable.ic_wifi), null)
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text("指定した既定SIMへ戻す", fontWeight = FontWeight.Bold)
@@ -1572,20 +1654,20 @@ private fun SettingsPageScreen(
                                         }
                                         Switch(
                                             config.wifiRestoreEnabled,
-                                            { onChange(config.copy(wifiRestoreEnabled = it)) },
+                                            { onChange { copy(wifiRestoreEnabled = it) } },
                                         )
                                     }
                                     AnimatedVisibility(config.wifiRestoreEnabled) {
                                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                             FilledTonalButton(
                                                 onClick = {
-                                                    onChange(
-                                                        config.copy(
+                                                    onChange {
+                                                        copy(
                                                             wifiDataSubId = dataSubId,
                                                             wifiVoiceSubId = voiceSubId,
                                                             wifiSmsSubId = smsSubId,
-                                                        ),
-                                                    )
+                                                        )
+                                                    }
                                                 },
                                                 enabled = lines.isNotEmpty(),
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1597,24 +1679,24 @@ private fun SettingsPageScreen(
                                                 config.wifiDataEnabled,
                                                 config.wifiDataSubId,
                                                 lines,
-                                                { onChange(config.copy(wifiDataEnabled = it)) },
-                                                { onChange(config.copy(wifiDataSubId = it)) },
+                                                { onChange { copy(wifiDataEnabled = it) } },
+                                                { onChange { copy(wifiDataSubId = it) } },
                                             )
                                             WifiRoleSetting(
                                                 SimRole.VOICE,
                                                 config.wifiVoiceEnabled,
                                                 config.wifiVoiceSubId,
                                                 lines,
-                                                { onChange(config.copy(wifiVoiceEnabled = it)) },
-                                                { onChange(config.copy(wifiVoiceSubId = it)) },
+                                                { onChange { copy(wifiVoiceEnabled = it) } },
+                                                { onChange { copy(wifiVoiceSubId = it) } },
                                             )
                                             WifiRoleSetting(
                                                 SimRole.SMS,
                                                 config.wifiSmsEnabled,
                                                 config.wifiSmsSubId,
                                                 lines,
-                                                { onChange(config.copy(wifiSmsEnabled = it)) },
-                                                { onChange(config.copy(wifiSmsSubId = it)) },
+                                                { onChange { copy(wifiSmsEnabled = it) } },
+                                                { onChange { copy(wifiSmsSubId = it) } },
                                             )
                                         }
                                     }
@@ -1627,67 +1709,67 @@ private fun SettingsPageScreen(
                         item {
                             SettingSlider(
                                 "監視間隔",
-                                "${config.intervalSeconds} 秒",
+                                { "$it 秒" },
                                 config.intervalSeconds.toFloat(),
                                 15f..120f,
                                 7,
                             ) {
-                                onChange(config.copy(intervalSeconds = it.toInt()))
+                                onChange { copy(intervalSeconds = it) }
                             }
                         }
                         item {
                             SettingSlider(
                                 "遅延しきい値",
-                                "${config.latencyThresholdMs} ms",
+                                { "$it ms" },
                                 config.latencyThresholdMs.toFloat(),
                                 300f..3000f,
                                 8,
                             ) {
-                                onChange(config.copy(latencyThresholdMs = (it / 100).toInt() * 100))
+                                onChange { copy(latencyThresholdMs = it) }
                             }
                         }
                         item {
                             SettingSlider(
                                 "目標速度",
-                                "${config.speedThresholdKbps / 1000f} Mbps",
+                                { "${it / 1000f} Mbps" },
                                 config.speedThresholdKbps.toFloat(),
                                 500f..20000f,
                                 38,
                             ) {
-                                onChange(config.copy(speedThresholdKbps = (it / 500).toInt() * 500))
+                                onChange { copy(speedThresholdKbps = it) }
                             }
                         }
                         item {
                             SettingSlider(
                                 "弱電波の基準",
-                                "${config.weakSignalDbm} dBm",
+                                { "$it dBm" },
                                 config.weakSignalDbm.toFloat(),
                                 -125f..-95f,
                                 29,
                             ) {
-                                onChange(config.copy(weakSignalDbm = it.toInt()))
+                                onChange { copy(weakSignalDbm = it) }
                             }
                         }
                         item {
                             SettingSlider(
                                 "連続低品質",
-                                "${config.consecutiveFailures} 回",
+                                { "$it 回" },
                                 config.consecutiveFailures.toFloat(),
                                 2f..5f,
                                 2,
                             ) {
-                                onChange(config.copy(consecutiveFailures = it.toInt()))
+                                onChange { copy(consecutiveFailures = it) }
                             }
                         }
                         item {
                             SettingSlider(
                                 "切替後クールダウン",
-                                "${config.cooldownMinutes} 分",
+                                { "$it 分" },
                                 config.cooldownMinutes.toFloat(),
                                 1f..30f,
                                 28,
                             ) {
-                                onChange(config.copy(cooldownMinutes = it.toInt()))
+                                onChange { copy(cooldownMinutes = it) }
                             }
                         }
                         item {
@@ -1786,7 +1868,7 @@ private fun SettingsPageHeader(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun SettingsCategory(
-    icon: ImageVector,
+    @DrawableRes iconRes: Int,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
@@ -1802,7 +1884,7 @@ private fun SettingsCategory(
             color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = .55f),
             contentColor = LocalContentColor.current,
         ) {
-            Icon(icon, null, Modifier.padding(9.dp).size(22.dp))
+            Icon(painterResource(iconRes), null, Modifier.padding(9.dp).size(22.dp))
         }
         Spacer(Modifier.width(14.dp))
         Column(
@@ -1870,7 +1952,7 @@ private fun DataPlanSettings(
                             }
                             when (plan.type) {
                                 DataPlanType.MONTHLY -> {
-                                    CapacitySlider("月間容量", plan.capacityBytes, 200) {
+                                    CapacitySlider("月間容量", plan.capacityBytes, 200L * GB) {
                                         update(
                                             plan.copy(
                                                 capacityBytes = it,
@@ -1880,16 +1962,16 @@ private fun DataPlanSettings(
                                     }
                                     SettingSlider(
                                         "開始日",
-                                        "毎月 ${plan.billingDay} 日開始",
+                                        { "毎月 $it 日開始" },
                                         plan.billingDay.toFloat(),
                                         1f..31f,
                                         29,
                                     ) {
-                                        update(plan.copy(billingDay = it.toInt()))
+                                        update(plan.copy(billingDay = it))
                                     }
                                 }
                                 DataPlanType.FIXED -> {
-                                    CapacitySlider("容量", plan.capacityBytes, 300) {
+                                    CapacitySlider("容量", plan.capacityBytes, 300L * GB) {
                                         update(
                                             plan.copy(
                                                 capacityBytes = it,
@@ -2013,7 +2095,7 @@ private fun DataPlanSettings(
                                     CapacitySlider(
                                         "現在の残量",
                                         plan.manualRemainingBytes ?: totalCapacity,
-                                        (totalCapacity / GB).coerceAtLeast(1).toInt(),
+                                        totalCapacity,
                                     ) {
                                         update(
                                             plan.copy(
@@ -2057,7 +2139,7 @@ private fun FlexibleAllowanceEditor(
                 )
                 IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, "削除") }
             }
-            CapacitySlider("容量", allowance.capacityBytes, 300) {
+            CapacitySlider("容量", allowance.capacityBytes, 300L * GB) {
                 onChange(allowance.copy(capacityBytes = it))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2075,14 +2157,19 @@ private fun FlexibleAllowanceEditor(
 }
 
 @Composable
-private fun CapacitySlider(label: String, bytes: Long, maxGb: Int, onValue: (Long) -> Unit) {
-    val valueGb = bytes.toFloat() / GB
-    SettingSlider(label, "${formatGb(bytes)} GB", valueGb, 0f..maxGb.toFloat(), maxGb * 2 - 1) {
-        onValue(((it * 2).toInt() / 2f * GB).toLong())
+private fun CapacitySlider(label: String, bytes: Long, maxBytes: Long, onValue: (Long) -> Unit) {
+    val maximum = capacitySteps(maxBytes).coerceAtLeast(1)
+    SettingSlider(
+        label,
+        { "${formatGb(it * CAPACITY_STEP_BYTES)} GB" },
+        capacitySteps(bytes).toFloat(),
+        0f..maximum.toFloat(),
+        maximum - 1,
+    ) {
+        onValue(it * CAPACITY_STEP_BYTES)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlanDateButton(
     label: String,
@@ -2090,30 +2177,32 @@ private fun PlanDateButton(
     modifier: Modifier = Modifier,
     onDate: (Long) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    FilledTonalButton(onClick = { open = true }, modifier = modifier) {
-        Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("$label ${LocalDate.ofEpochDay(epochDay)}")
+    val context = LocalContext.current
+    val date = LocalDate.ofEpochDay(epochDay)
+    var dialog by remember { mutableStateOf<DatePickerDialog?>(null) }
+    DisposableEffect(context) {
+        onDispose { dialog?.dismiss() }
     }
-    if (open) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = epochDay * 86_400_000L)
-        DatePickerDialog(
-            onDismissRequest = { open = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        state.selectedDateMillis?.let { onDate(it / 86_400_000L) }
-                        open = false
-                    },
-                ) {
-                    Text("決定")
-                }
-            },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("キャンセル") } },
-        ) {
-            DatePicker(state = state)
-        }
+    FilledTonalButton(
+        onClick = {
+            dialog?.dismiss()
+            dialog =
+                DatePickerDialog(
+                        context,
+                        { _, year, month, day ->
+                            onDate(LocalDate.of(year, month + 1, day).toEpochDay())
+                        },
+                        date.year,
+                        date.monthValue - 1,
+                        date.dayOfMonth,
+                    )
+                    .apply { show() }
+        },
+        modifier = modifier,
+    ) {
+        Icon(painterResource(R.drawable.ic_calendar_month), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("$label $date")
     }
 }
 
@@ -2170,12 +2259,13 @@ private fun WifiRoleSetting(
 @Composable
 private fun SettingSlider(
     label: String,
-    valueText: String,
+    valueText: (Int) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
-    onValue: (Float) -> Unit,
+    onValue: (Int) -> Unit,
 ) {
+    var draft by remember(value, range) { mutableStateOf(value.coerceIn(range)) }
     Column(Modifier.padding(horizontal = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -2185,15 +2275,19 @@ private fun SettingSlider(
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                valueText,
+                valueText(draft.roundToInt()),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
             )
         }
         Slider(
-            value = value.coerceIn(range),
-            onValueChange = onValue,
+            value = draft,
+            onValueChange = { draft = it },
+            onValueChangeFinished = {
+                val chosen = draft.roundToInt()
+                if (chosen != value.roundToInt()) onValue(chosen)
+            },
             valueRange = range,
             steps = steps,
         )

@@ -1,5 +1,9 @@
 package dev.simpilot
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
 enum class SimRole(val label: String) {
     DATA("データ"),
     VOICE("通話"),
@@ -57,6 +61,12 @@ data class RadioMetrics(
     val cellId: Long? = null,
     val cells: List<RadioCellObservation> = emptyList(),
     val observedAtElapsed: Long,
+    val primaryTechnology: String =
+        when {
+            technology == "5G NSA" -> "LTE"
+            technology.startsWith("5G") -> "NR"
+            else -> technology
+        },
 ) {
     val carrierAggregation: Boolean
         get() = secondaryCellCount > 0 || aggregatedBands.isNotEmpty()
@@ -64,13 +74,14 @@ data class RadioMetrics(
     val bandLabel: String?
         get() =
             bandNumber?.let { number ->
-                val prefix = if (technology.startsWith("5G")) "n" else "B"
+                val prefix = if (primaryTechnology == "NR") "n" else "B"
                 "$prefix$number"
             } ?: bandName
 
     fun logValue(): Map<String, Any?> =
         mapOf(
             "technology" to technology,
+            "primaryTechnology" to primaryTechnology,
             "primaryConnected" to primaryConnected,
             "servingCellCount" to servingCellCount,
             "neighboringCellCount" to neighboringCellCount,
@@ -171,33 +182,12 @@ data class AppSnapshot(
 )
 
 object AppState {
-    private val lock = Any()
-    private var value = AppSnapshot()
-    private val listeners = LinkedHashSet<(AppSnapshot) -> Unit>()
+    private val mutableSnapshot = MutableStateFlow(AppSnapshot())
+    val snapshot = mutableSnapshot.asStateFlow()
 
-    fun current(): AppSnapshot = synchronized(lock) { value }
+    fun current(): AppSnapshot = snapshot.value
 
     fun update(block: (AppSnapshot) -> AppSnapshot) {
-        val next: AppSnapshot
-        val targets: List<(AppSnapshot) -> Unit>
-        synchronized(lock) {
-            next = block(value)
-            value = next
-            targets = listeners.toList()
-        }
-        targets.forEach { it(next) }
-    }
-
-    fun addListener(listener: (AppSnapshot) -> Unit) {
-        val snapshot: AppSnapshot
-        synchronized(lock) {
-            listeners += listener
-            snapshot = value
-        }
-        listener(snapshot)
-    }
-
-    fun removeListener(listener: (AppSnapshot) -> Unit) {
-        synchronized(lock) { listeners -= listener }
+        mutableSnapshot.update(block)
     }
 }

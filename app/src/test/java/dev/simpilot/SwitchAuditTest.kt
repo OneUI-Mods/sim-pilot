@@ -25,4 +25,17 @@ class SwitchAuditTest {
 
         assertEquals("external_user_or_system", SwitchAudit.classifyActor(4, pending, 70_001L))
     }
+
+    @Test
+    fun manualUiSwitchStartsTheFiveMinuteHold() {
+        val actor = SwitchAudit.classifyActor(2, PendingSwitch(2, "ui_manual", 100L), 120L)
+        val change = DefaultSimChange(SimRole.DATA, 1, 2, actor)
+        assertEquals(true, change.isManualSwitch)
+        assertEquals(false, change.isExternalValidSwitch)
+        assertEquals(false, change.copy(actor = "app/auto_failover").isManualSwitch)
+        val state = SwitchControlState()
+        state.recordManualSwitch(120L)
+        assertEquals(true, state.isManualSwitchHoldActive(60_000L, 300_119L, false))
+        assertEquals(false, state.isManualSwitchHoldActive(60_000L, 300_120L, false))
+    }
 }

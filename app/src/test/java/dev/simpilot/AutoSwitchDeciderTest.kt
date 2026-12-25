@@ -605,4 +605,58 @@ class AutoSwitchDeciderTest {
             ),
         )
     }
+
+    private fun direct(
+        current: QualitySample,
+        candidate: QualitySample,
+        failures: Int,
+        quota: Boolean,
+    ): Boolean =
+        AutoSwitchDecider.shouldSwitchDirectly(
+            AutoSwitchDecider.assess(current, config),
+            AutoSwitchDecider.assess(candidate, config),
+            current,
+            candidate,
+            failures >= config.consecutiveFailures,
+            quota,
+        )
+
+    @Test
+    fun stableGoodPairWithQuotaAdvantageSwitchesWithoutFailures() {
+        val current = sample()
+        val candidate = sample(dbm = -92)
+        val eligible =
+            AutoSwitchDecider.shouldTryQuotaBalance(
+                AutoSwitchDecider.assess(current, config),
+                line(),
+                config,
+                true,
+                15 * 60_000L,
+            )
+        assertTrue(eligible)
+        assertTrue(direct(current, candidate, 0, eligible))
+        assertFalse(direct(current, candidate, 0, false))
+        assertFalse(direct(current, candidate.copy(dbm = -126), 0, eligible))
+    }
+
+    @Test
+    fun severeSignalLossAloneCannotTriggerDirectFailover() {
+        val weak = sample(dbm = -126, latency = 60, speed = 8_000)
+        assertEquals(QualityVerdict.BAD, AutoSwitchDecider.evaluate(weak, config))
+        assertFalse(direct(weak, sample(), 10, false))
+        assertTrue(direct(weak.copy(speedKbps = 80), sample(), 3, false))
+    }
+
+    @Test
+    fun failedOrUnmeasuredCandidateCannotWinEvenDuringOutage() {
+        val current = sample(inService = false)
+        val unmeasured = sample(validated = true, latency = null, speed = null)
+        val failed = unmeasured.copy(latencyProbeFailed = true)
+        assertEquals(LatencyStatus.UNMEASURED, unmeasured.latencyStatus)
+        assertEquals(LatencyStatus.FAILED, failed.latencyStatus)
+        assertEquals(LatencyStatus.SUCCESS, sample().latencyStatus)
+        assertFalse(direct(current, failed, 3, false))
+        assertFalse(direct(current, unmeasured, 3, false))
+        assertTrue(direct(current, sample(), 3, false))
+    }
 }

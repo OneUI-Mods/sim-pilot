@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and package a release without exposing private signing properties."""
+"""署名情報を公開せずにリリースをビルドして配布用にまとめる。"""
 import argparse
 import hashlib
 import json
@@ -95,6 +95,8 @@ def main():
         aligned = private / "aligned.apk"
         run(TOOLS / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
         run(TOOLS / "apksigner", "sign", "--ks", store,
+            "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
+            "--v3-signing-enabled", "true",
             "--ks-key-alias", properties["keyAlias"],
             "--ks-pass", "file:" + str(private / "storePassword"),
             "--key-pass", "file:" + str(private / "keyPassword"),

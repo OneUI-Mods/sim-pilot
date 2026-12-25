@@ -4,10 +4,15 @@ import android.annotation.SuppressLint
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkSpecifier
+import android.net.TelephonyNetworkSpecifier
 import android.net.TransportInfo
 import android.os.Build
 import android.os.ext.SdkExtensions
 import java.util.concurrent.ConcurrentHashMap
+
+internal fun NetworkCapabilities.belongsTo(subId: Int): Boolean =
+    hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+        (networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId == subId
 
 /** 推定帯域幅の変動を除外し、経路や電波強度、接続確認状態などの変化を検出する。 */
 internal class NetworkCapabilityEvents {

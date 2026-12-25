@@ -16,6 +16,11 @@ data class DefaultSimChange(
     val toSubId: Int,
     val actor: String,
 ) {
+    val isManualSwitch: Boolean
+        get() =
+            isExternalValidSwitch ||
+                (actor == "app/ui_manual" && toSubId > 0 && fromSubId != toSubId)
+
     /** SIM Pilot以外（ユーザー手動操作やOS側切替）による有効な変更かどうか。 */
     val isExternalValidSwitch: Boolean
         get() =
@@ -48,7 +53,16 @@ class SwitchAudit(private val context: Context) {
                     }
                     previous != current -> {
                         val actor = classifyActor(current, pending, System.currentTimeMillis())
-                        detected += DefaultSimChange(role, previous, current, actor)
+                        val change = DefaultSimChange(role, previous, current, actor)
+                        detected += change
+                        if (
+                            role == SimRole.DATA &&
+                                change.isManualSwitch &&
+                                (actor == "app/ui_manual" ||
+                                    prefs.pendingTransaction()?.candidateSubId != current)
+                        ) {
+                            prefs.recordManualSwitch(System.currentTimeMillis())
+                        }
                         DiagnosticLog.info(
                             context,
                             "default_changed",
@@ -83,6 +97,9 @@ class SwitchAudit(private val context: Context) {
 
     fun result(role: SimRole, targetSubId: Int, origin: String, result: Result<Unit>) {
         if (result.isFailure) prefs.clearPendingSwitch(role)
+        if (result.isSuccess && role == SimRole.DATA && origin == "ui_manual") {
+            prefs.recordManualSwitch(System.currentTimeMillis())
+        }
         val fields =
             mutableMapOf<String, Any?>(
                 "role" to role.name.lowercase(),
@@ -128,6 +145,7 @@ class SwitchAudit(private val context: Context) {
     companion object {
         private const val PENDING_WINDOW_MS = 60_000L
         private val lock = Any()
+        internal val commandLock = Any()
 
         internal fun classifyActor(currentSubId: Int, pending: PendingSwitch?, now: Long): String =
             if (
