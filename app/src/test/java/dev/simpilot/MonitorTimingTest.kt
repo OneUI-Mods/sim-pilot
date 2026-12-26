@@ -119,4 +119,158 @@ class MonitorTimingTest {
         cache.record(1, 31_000, null)
         assertEquals(false, cache.due(1, 34_000))
     }
+
+    @Test
+    fun periodicSpeedChecksWaitAtLeastFifteenMinutesAndScaleWithPolling() {
+        assertEquals(900_000L, MonitorTiming.periodicSpeedIntervalMs(5))
+        assertEquals(900_000L, MonitorTiming.periodicSpeedIntervalMs(15))
+        assertEquals(960_000L, MonitorTiming.periodicSpeedIntervalMs(16))
+        assertEquals(1_800_000L, MonitorTiming.periodicSpeedIntervalMs(30))
+    }
+
+    private fun shouldMeasureSpeed(
+        wakeCycle: Boolean = false,
+        hasCellularNetwork: Boolean = true,
+        latencyMs: Long? = 35L,
+        latencyProbeFailed: Boolean = false,
+        speedDue: Boolean = true,
+        periodicSpeedDue: Boolean = false,
+        forceDeepProbe: Boolean = false,
+        weakSignal: Boolean = false,
+        radioQualityPoor: Boolean = true,
+        recentHealthySpeed: Boolean = true,
+    ): Boolean =
+        MonitorTiming.shouldMeasureSpeed(
+            wakeCycle = wakeCycle,
+            hasCellularNetwork = hasCellularNetwork,
+            latencyMs = latencyMs,
+            latencyProbeFailed = latencyProbeFailed,
+            speedDue = speedDue,
+            periodicSpeedDue = periodicSpeedDue,
+            forceDeepProbe = forceDeepProbe,
+            weakSignal = weakSignal,
+            radioQualityPoor = radioQualityPoor,
+            latencyThresholdMs = 1_200,
+            recentHealthySpeed = recentHealthySpeed,
+        )
+
+    @Test
+    fun poorRadioAloneOnlyTriggersSpeedWithoutARecentHealthyMeasurement() {
+        assertFalse(shouldMeasureSpeed(radioQualityPoor = true, recentHealthySpeed = true))
+        assertTrue(shouldMeasureSpeed(radioQualityPoor = true, recentHealthySpeed = false))
+        assertFalse(shouldMeasureSpeed(radioQualityPoor = false, recentHealthySpeed = false))
+        assertFalse(shouldMeasureSpeed(radioQualityPoor = false, recentHealthySpeed = true))
+    }
+
+    @Test
+    fun recentHealthySpeedDoesNotBlockOtherReasonsToMeasure() {
+        assertTrue(shouldMeasureSpeed(forceDeepProbe = true))
+        assertTrue(shouldMeasureSpeed(weakSignal = true))
+        assertFalse(shouldMeasureSpeed(latencyMs = 800))
+        assertTrue(shouldMeasureSpeed(latencyMs = 801))
+        assertTrue(shouldMeasureSpeed(periodicSpeedDue = true))
+    }
+
+    @Test
+    fun evenForcedSpeedChecksRequireAnEligibleCycleAndSuccessfulLatencyProbe() {
+        assertFalse(shouldMeasureSpeed(forceDeepProbe = true, wakeCycle = true))
+        assertFalse(shouldMeasureSpeed(forceDeepProbe = true, hasCellularNetwork = false))
+        assertFalse(shouldMeasureSpeed(forceDeepProbe = true, latencyMs = null))
+        assertFalse(shouldMeasureSpeed(forceDeepProbe = true, latencyProbeFailed = true))
+        assertFalse(shouldMeasureSpeed(forceDeepProbe = true, speedDue = false))
+    }
+
+    @Test
+    fun wakeFollowUpRequiresAWarningFromThePrecheck() {
+        fun followUp(
+            measuredDegradation: Boolean = false,
+            weakSignal: Boolean = false,
+            latencyProbeFailed: Boolean = false,
+            validated: Boolean = true,
+        ) =
+            MonitorTiming.shouldScheduleWakeFollowUp(
+                measuredDegradation,
+                weakSignal,
+                latencyProbeFailed,
+                validated,
+            )
+
+        assertFalse(followUp())
+        assertTrue(followUp(measuredDegradation = true))
+        assertTrue(followUp(weakSignal = true))
+        assertTrue(followUp(latencyProbeFailed = true))
+        assertTrue(followUp(validated = false))
+    }
+
+    @Test
+    fun noisyCallbacksShareOneDeadlineAfterAHealthyProbe() {
+        fun delay(now: Long, interval: Long = 30_000L) =
+            MonitorTiming.realtimeTriggerDelayMs(
+                isNoisyTrigger = true,
+                baseDelayMs = 250,
+                configuredIntervalMs = interval,
+                lastHealthyProbeAtElapsed = 1_000,
+                nowElapsed = now,
+                badSamples = 0,
+            )
+
+        assertEquals(10_000L, delay(now = 900))
+        assertEquals(10_000L, delay(now = 1_000))
+        assertEquals(8_000L, delay(now = 3_000))
+        assertEquals(250L, delay(now = 10_900))
+        assertEquals(250L, delay(now = 11_000))
+        assertEquals(250L, delay(now = 15_000))
+        assertEquals(3_000L, delay(now = 3_000, interval = 5_000))
+        assertEquals(250L, delay(now = 1_000, interval = 100))
+    }
+
+    @Test
+    fun criticalEventsDegradationAndMissingHealthyHistoryKeepTheirBaseDelay() {
+        fun delay(noisy: Boolean = true, lastHealthy: Long = 1_000L, badSamples: Int = 0) =
+            MonitorTiming.realtimeTriggerDelayMs(
+                isNoisyTrigger = noisy,
+                baseDelayMs = 300,
+                configuredIntervalMs = 15_000,
+                lastHealthyProbeAtElapsed = lastHealthy,
+                nowElapsed = 1_100,
+                badSamples = badSamples,
+            )
+
+        assertEquals(300L, delay(noisy = false))
+        assertEquals(300L, delay(badSamples = 1))
+        assertEquals(300L, delay(lastHealthy = 0))
+        assertEquals(300L, delay(lastHealthy = -1))
+    }
+
+    @Test
+    fun healthySpeedSuppressesRadioRetestsForFiveMinutesWithoutExtendingSampleReuse() {
+        val cache = SpeedProbeCache()
+        cache.record(1, 1_000, 5_000)
+        assertFalse(cache.isRecentHealthySpeed(1, 999, 5_000))
+        assertTrue(cache.isRecentHealthySpeed(1, 1_000, 5_000))
+        assertFalse(cache.isRecentHealthySpeed(1, 1_000, 5_001))
+        assertTrue(cache.due(1, 31_000))
+        assertEquals(null, cache.recent(1, 31_000))
+        assertTrue(cache.isRecentHealthySpeed(1, 300_999, 5_000))
+        assertFalse(cache.isRecentHealthySpeed(1, 301_000, 5_000))
+        assertTrue(cache.isRecentHealthySpeed(1, 1_499, 5_000, cooldownMs = 500))
+        assertFalse(cache.isRecentHealthySpeed(1, 1_500, 5_000, cooldownMs = 500))
+    }
+
+    @Test
+    fun onlyTheLatestMeasurementOfAnActiveSubscriptionCanSuppressRetests() {
+        val cache = SpeedProbeCache()
+        assertFalse(cache.isRecentHealthySpeed(1, 1_000, 5_000))
+        cache.record(1, 1_000, 20_000)
+        assertFalse(cache.isRecentHealthySpeed(2, 1_000, 5_000))
+        cache.record(2, 1_000, 43_000)
+        cache.record(1, 31_000, 4_999)
+        assertFalse(cache.isRecentHealthySpeed(1, 31_000, 5_000))
+        cache.record(1, 61_000, 20_000)
+        cache.record(1, 91_000, null)
+        assertFalse(cache.isRecentHealthySpeed(1, 91_000, 5_000))
+        assertTrue(cache.isRecentHealthySpeed(2, 91_000, 5_000))
+        cache.retain(setOf(1))
+        assertFalse(cache.isRecentHealthySpeed(2, 91_000, 5_000))
+    }
 }

@@ -61,6 +61,8 @@ class MonitorService : Service() {
     private lateinit var powerManager: PowerManager
     private lateinit var subscriptionManager: SubscriptionManager
     @Volatile private var badSamples = 0
+    @Volatile private var lastHealthyProbeAtElapsed = 0L
+    @Volatile private var configuredIntervalMs = 30_000L
     private var lastAcceptedBadSampleAtElapsed = 0L
     private var latencyEndpointIndex = 0
     private val speedCache = SpeedProbeCache()
@@ -170,6 +172,7 @@ class MonitorService : Service() {
     private val subscriptionsChangedListener =
         object : SubscriptionManager.OnSubscriptionsChangedListener() {
             override fun onSubscriptionsChanged() {
+                lastHealthyProbeAtElapsed = 0L
                 resetDirectAlternateFailures()
                 requestRealtimeCheck("active_subscriptions", 200)
             }
@@ -177,6 +180,7 @@ class MonitorService : Service() {
     private val defaultSubscriptionReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent?) {
+                lastHealthyProbeAtElapsed = 0L
                 DiagnosticLog.info(
                     this@MonitorService,
                     "subscription_event",
@@ -192,7 +196,9 @@ class MonitorService : Service() {
                 val action = intent?.action ?: return
                 val unlocked = getSystemService(UserManager::class.java).isUserUnlocked
                 if (unlocked) prefs.migrateIfUnlocked()
-                val forceCheck = unlocked && prefs.claimUnlockCheck()
+                // 起動後の初回解除だけ強制測定し、通常のロック解除は画面復帰時の判定に任せる。
+                val forceCheck =
+                    action == Intent.ACTION_USER_UNLOCKED && unlocked && prefs.claimUnlockCheck()
                 DiagnosticLog.info(
                     this@MonitorService,
                     "unlock_event",
@@ -223,6 +229,7 @@ class MonitorService : Service() {
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         if (!powerManager.isInteractive) return
+                        lastHealthyProbeAtElapsed = 0L
                         lastWakeAtElapsed.set(SystemClock.elapsedRealtime())
                         sims.resume()
                         DiagnosticLog.info(this@MonitorService, "sleep_resumed", "画面復帰で監視を再開")
@@ -252,6 +259,7 @@ class MonitorService : Service() {
     private val defaultSettingsObserver =
         object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
+                lastHealthyProbeAtElapsed = 0L
                 DiagnosticLog.info(
                     this@MonitorService,
                     "subscription_event",
@@ -262,10 +270,13 @@ class MonitorService : Service() {
             }
         }
 
+    private fun loadConfig(): MonitorConfig =
+        prefs.load().also { configuredIntervalMs = it.intervalSeconds * 1_000L }
+
     override fun onCreate() {
         super.onCreate()
         prefs = AppPreferences(this)
-        autoSwitchEnabled = prefs.load().enabled
+        autoSwitchEnabled = loadConfig().enabled
         switchAudit = SwitchAudit(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
@@ -470,7 +481,17 @@ class MonitorService : Service() {
         if (!powerManager.isInteractive) return
         // モバイル自動切替がOFF（Wi-Fi復帰専用）の間は、電波変動等のセルラーイベントで無駄に起床・ログ出力しない
         if (!autoSwitchEnabled && trigger in CELLULAR_ONLY_TRIGGERS) return
-        val logDecision = realtimeTriggerLogGate.evaluate(trigger, SystemClock.elapsedRealtime())
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val effectiveDelay =
+            MonitorTiming.realtimeTriggerDelayMs(
+                isNoisyTrigger = trigger in NOISY_HEALTHY_TRIGGERS,
+                baseDelayMs = delayMs,
+                configuredIntervalMs = configuredIntervalMs,
+                lastHealthyProbeAtElapsed = lastHealthyProbeAtElapsed,
+                nowElapsed = nowElapsed,
+                badSamples = badSamples,
+            )
+        val logDecision = realtimeTriggerLogGate.evaluate(trigger, nowElapsed)
         if (logDecision.shouldLog) {
             DiagnosticLog.info(
                 this,
@@ -478,12 +499,12 @@ class MonitorService : Service() {
                 "リアルタイム再評価を予約",
                 mapOf(
                     "trigger" to trigger,
-                    "delayMs" to delayMs,
+                    "delayMs" to effectiveDelay,
                     "suppressedSinceLastEntry" to logDecision.suppressedSinceLastEntry,
                 ) + fields,
             )
         }
-        scheduleNext(delayMs)
+        scheduleNext(effectiveDelay)
     }
 
     private fun scheduleNext(delayMs: Long, forceDeepProbe: Boolean = false) {
@@ -521,7 +542,7 @@ class MonitorService : Service() {
                 runCatching { runCycle(force) }
                     .onFailure {
                         DiagnosticLog.error(this, "cycle_failed", "監視周期で予期しないエラー", error = it)
-                        val config = prefs.load()
+                        val config = loadConfig()
                         finishCycle("監視エラー · 次回再試行", config)
                     }
             } finally {
@@ -577,7 +598,7 @@ class MonitorService : Service() {
         if (stopped.get()) return
         interruptedByCall = false
         if (!recoverPendingSwitch()) {
-            finishCycle("元のデータSIMへの復帰に失敗 · 再試行待ち", prefs.load())
+            finishCycle("元のデータSIMへの復帰に失敗 · 再試行待ち", loadConfig())
             return
         }
         val cycleStartedAtElapsed = SystemClock.elapsedRealtime()
@@ -589,7 +610,7 @@ class MonitorService : Service() {
         val wakeToCycleStartMs = wakeStartedAtElapsed?.let {
             (cycleStartedAtElapsed - it).coerceAtLeast(0L)
         }
-        val config = prefs.load()
+        val config = loadConfig()
         autoSwitchEnabled = config.enabled
         if (!config.needsService() && !forceDeepProbe) {
             stopSelf()
@@ -600,6 +621,7 @@ class MonitorService : Service() {
         // 既定SIM変更の通知だけで比較中の履歴を消さず、実際にSIM構成が変わった場合に初期化する。
         val activeSubIds = lines.mapTo(mutableSetOf()) { it.subId }
         if (activeSubIds != lastActiveSubIds) {
+            lastHealthyProbeAtElapsed = 0L
             lastActiveSubIds = activeSubIds
             speedCache.retain(activeSubIds)
             controlState.clearCandidateBackoffs()
@@ -618,6 +640,7 @@ class MonitorService : Service() {
         }
         if (manualDataSwitch != null) {
             // ユーザー手動切替直後の未検証状態で即座に元のSIMへ引き戻さないよう、反映猶予と優先保持を適用する
+            lastHealthyProbeAtElapsed = 0L
             badSamples = 0
             alternateProbeCache.clear()
             val lastSwitchAt = prefs.lastSwitchAt
@@ -773,6 +796,7 @@ class MonitorService : Service() {
             SystemClock.elapsedRealtime() < comparisonRevertGraceUntilElapsed ||
                 System.currentTimeMillis() - prefs.lastSwitchAt in 0 until NETWORK_SETTLE_GRACE_MS
         if (switchIsSettling && (cellularNetwork == null || !validated)) {
+            lastHealthyProbeAtElapsed = 0L
             badSamples = 0
             scheduleNext(1_000)
             finishCycle("${current.title} · 回線切替の反映待ち", config)
@@ -833,29 +857,35 @@ class MonitorService : Service() {
             speedCache.due(
                 dataSubId,
                 nowElapsed,
-                maxOf(config.intervalSeconds * 10_000L, MIN_PERIODIC_SPEED_INTERVAL_MS),
+                MonitorTiming.periodicSpeedIntervalMs(config.intervalSeconds),
             )
-        // OSが検証済みのままでも、遅延測定に失敗した回線には速度測定を重ねない。
-        val shouldMeasureSpeed =
-            wakeStartedAtElapsed == null &&
-                cellularNetwork != null &&
-                !latencyProbeFailed &&
-                latency != null &&
-                speedDue &&
-                (forceDeepProbe ||
-                    weakSignal ||
-                    radioQualityPoor ||
-                    latency > config.latencyThresholdMs * 2L / 3L ||
-                    periodicSpeedDue)
+        val speedProbeAttempted =
+            MonitorTiming.shouldMeasureSpeed(
+                wakeCycle = wakeStartedAtElapsed != null,
+                hasCellularNetwork = cellularNetwork != null,
+                latencyMs = latency,
+                latencyProbeFailed = latencyProbeFailed,
+                speedDue = speedDue,
+                periodicSpeedDue = periodicSpeedDue,
+                forceDeepProbe = forceDeepProbe,
+                weakSignal = weakSignal,
+                radioQualityPoor = radioQualityPoor,
+                latencyThresholdMs = config.latencyThresholdMs,
+                recentHealthySpeed =
+                    speedCache.isRecentHealthySpeed(
+                        dataSubId,
+                        nowElapsed,
+                        config.speedThresholdKbps,
+                    ),
+            )
         val speedProbeStarted = SystemClock.elapsedRealtime()
-        val speedProbeAttempted = shouldMeasureSpeed
         val speed =
-            if (shouldMeasureSpeed) {
+            if (speedProbeAttempted && cellularNetwork != null) {
                 speedProbe(dataSubId, cellularNetwork, allowDefaultFallback = true)
             } else if (latency != null) speedCache.recent(dataSubId, nowElapsed) else null
         val speedProbeFailed = speedProbeAttempted && speed == null
         val speedProbeElapsedMs =
-            if (shouldMeasureSpeed) SystemClock.elapsedRealtime() - speedProbeStarted else 0L
+            if (speedProbeAttempted) SystemClock.elapsedRealtime() - speedProbeStarted else 0L
         if (cycleInterrupted()) {
             badSamples = 0
             return
@@ -926,6 +956,11 @@ class MonitorService : Service() {
         }
         val primaryResultAt = SystemClock.elapsedRealtime()
         val primaryBadSamples = badSamples
+        if (primaryBadSamples > 0 || latencyProbeFailed || weakSignal || !validated) {
+            lastHealthyProbeAtElapsed = 0L
+        } else if (verdict == QualityVerdict.GOOD && primaryBadSamples == 0) {
+            lastHealthyProbeAtElapsed = primaryResultAt
+        }
         val steadyPrimary =
             verdict == QualityVerdict.GOOD &&
                 primaryBadSamples == 0 &&
@@ -975,8 +1010,17 @@ class MonitorService : Service() {
         }
         // 異常時や起床直後は候補の測定を待たず、現在SIMの結果を先に残す。
         if (!steadyPrimary) logPrimaryResult(0)
-        if (wakeStartedAtElapsed != null)
+        if (
+            wakeStartedAtElapsed != null &&
+                MonitorTiming.shouldScheduleWakeFollowUp(
+                    measuredDegradation = countsAsDegradedSample,
+                    weakSignal = weakSignal,
+                    latencyProbeFailed = latencyProbeFailed,
+                    validated = validated,
+                )
+        ) {
             scheduleNext(WAKE_FOLLOW_UP_DELAY_MS, forceDeepProbe = true)
+        }
 
         val plans = prefs.loadPlans().associateBy { it.subId }
         val usageStates = usageStatesSnapshot(lines, plans)
@@ -1495,7 +1539,7 @@ class MonitorService : Service() {
                 // 復帰だけは、通話開始・消灯・監視停止で中断した際にも実行する。
                 if (reverting) return
                 check(!cycleInterrupted() && !Thread.currentThread().isInterrupted) { "監視が中断されました" }
-                val config = prefs.load()
+                val config = loadConfig()
                 if (origin == "wifi_restore") {
                     check(config.wifiRestoreEnabled && isWifiActive()) { "Wi-Fi復帰を保留します" }
                 } else {
@@ -1515,6 +1559,7 @@ class MonitorService : Service() {
                 }
             switchAudit.begin(role, subId, origin, lines)
             ShizukuBridge.setDefault(role, subId, ::checkEnvironment).also {
+                if (it.isSuccess && role == SimRole.DATA) lastHealthyProbeAtElapsed = 0L
                 switchAudit.result(role, subId, origin, it)
             }
         }
@@ -1924,7 +1969,7 @@ class MonitorService : Service() {
                 canKeep = {
                     !cycleInterrupted() &&
                         !interruptedByCall &&
-                        prefs.load() == config &&
+                        loadConfig() == config &&
                         !isWifiActive() &&
                         callState().allowsSwitch
                 },
@@ -1998,7 +2043,7 @@ class MonitorService : Service() {
             defaultDataSubId: Int = SubscriptionManager.getDefaultDataSubscriptionId(),
         ): String? =
             when {
-                stopped.get() || Thread.currentThread().isInterrupted || prefs.load() != config ->
+                stopped.get() || Thread.currentThread().isInterrupted || loadConfig() != config ->
                     "cancelled"
                 interruptedByCall || !callState().allowsSwitch -> "call_or_unknown"
                 prefs.pendingTransaction() != transaction -> "external_revert"
@@ -2305,7 +2350,7 @@ class MonitorService : Service() {
                     )
                 }
                 lastRadioTopology = topology
-                if (result?.materiallyChanged == true) scheduleNext(250)
+                if (result?.materiallyChanged == true) requestRealtimeCheck("radio_topology", 250)
             } finally {
                 radioRefreshInFlight.set(false)
             }
@@ -2581,7 +2626,6 @@ class MonitorService : Service() {
         private const val SERVING_CELL_HISTORY_MS = 2L * 60_000L
         private const val COMPARISON_REASON_QUALITY_RECOVERY = "quality_recovery"
         private const val COMPARISON_REASON_QUOTA_BALANCE = "quota_balance"
-        private const val MIN_PERIODIC_SPEED_INTERVAL_MS = 60_000L
         private const val DESTROY_WAIT_MS = 1_500L
         private const val MIN_PERIODIC_ALTERNATE_INTERVAL_MS = 5L * 60_000L
         private const val WAKE_FOLLOW_UP_DELAY_MS = 1_000L
@@ -2589,10 +2633,19 @@ class MonitorService : Service() {
         private const val STABLE_LOG_INTERVAL_MS = 10L * 60_000L
         private const val STEADY_GOOD_LOG_INTERVAL_MS = 3L * 60_000L
         private const val RADIO_SNAPSHOT_STEADY_LOG_INTERVAL_MS = 5L * 60_000L
+        private val NOISY_HEALTHY_TRIGGERS =
+            setOf(
+                "signal_level",
+                "network_type",
+                "cellular_network_capabilities",
+                "network_capabilities",
+                "radio_topology",
+            )
         private val CELLULAR_ONLY_TRIGGERS =
             setOf(
                 "signal_level",
                 "network_type",
+                "radio_topology",
                 "data_connection",
                 "cellular_network_available",
                 "cellular_network_lost",
