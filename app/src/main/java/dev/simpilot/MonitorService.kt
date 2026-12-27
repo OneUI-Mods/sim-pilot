@@ -96,6 +96,7 @@ class MonitorService : Service() {
     private val usageCache = ConcurrentHashMap<Int, TimedUsage>()
     private val controlState = SwitchControlState()
     @Volatile private var autoSwitchEnabled = false
+    @Volatile private var onWifi = false
     @Volatile private var directAlternateRetryAfterElapsed = 0L
     private var consecutiveDirectAlternateFailures = 0
     private var lastActiveSubIds = emptySet<Int>()
@@ -131,10 +132,14 @@ class MonitorService : Service() {
     private val cellularCapabilityEvents = NetworkCapabilityEvents()
     private val networkCallback =
         object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) =
+            override fun onAvailable(network: Network) {
+                // 前の回線の状態を引き継がず、直後の onCapabilitiesChanged で通信方式を確定する。
+                onWifi = false
                 requestRealtimeCheck("network_available", 250)
+            }
 
             override fun onLost(network: Network) {
+                onWifi = false
                 defaultCapabilityEvents.lost(network)
                 requestRealtimeCheck("network_lost", 250)
             }
@@ -143,6 +148,11 @@ class MonitorService : Service() {
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
+                val wifiActive =
+                    networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                // 同じ既定回線のまま通信方式が変わった場合も、直近の測定による再確認の延期を避ける。
+                if (wifiActive != onWifi) lastHealthyProbeAtElapsed = 0L
+                onWifi = wifiActive
                 if (defaultCapabilityEvents.changed(network, networkCapabilities))
                     requestRealtimeCheck("network_capabilities", 250)
             }
@@ -478,9 +488,8 @@ class MonitorService : Service() {
         delayMs: Long,
         fields: Map<String, Any?> = emptyMap(),
     ) {
+        if (MonitorTiming.shouldIgnoreRealtimeTrigger(trigger, autoSwitchEnabled, onWifi)) return
         if (!powerManager.isInteractive) return
-        // モバイル自動切替がOFF（Wi-Fi復帰専用）の間は、電波変動等のセルラーイベントで無駄に起床・ログ出力しない
-        if (!autoSwitchEnabled && trigger in CELLULAR_ONLY_TRIGGERS) return
         val nowElapsed = SystemClock.elapsedRealtime()
         val effectiveDelay =
             MonitorTiming.realtimeTriggerDelayMs(
@@ -658,9 +667,11 @@ class MonitorService : Service() {
         }
         val active = connectivity.activeNetwork
         val activeCaps = active?.let(connectivity::getNetworkCapabilities)
+        val wifiActive = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        onWifi = wifiActive
         val transport =
             when {
-                activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+                wifiActive -> "wifi"
                 activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ->
                     "cellular"
                 active == null -> "none"
@@ -712,13 +723,13 @@ class MonitorService : Service() {
         }
         Log.i(
             TAG,
-            "cycle force=$forceDeepProbe active=$active wifi=${activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)} " +
+            "cycle force=$forceDeepProbe active=$active wifi=$wifiActive " +
                 "cellular=${activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)} lines=${lines.map { it.subId }}",
         )
-        if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+        if (wifiActive) {
             badSamples = 0
             if (!config.wifiRestoreEnabled) {
-                finishCycle("Wi-Fi接続中 · モバイル切替停止", config)
+                finishCycle("Wi-Fi接続中 · モバイル切替停止", config, wifiStable = true)
                 return
             }
             if (!ShizukuBridge.isReady()) {
@@ -745,8 +756,8 @@ class MonitorService : Service() {
                 return
             }
             if (!powerManager.isInteractive) return
-            val message = applyWifiPolicy(config, lines, backend)
-            finishCycle(message, config)
+            val result = applyWifiPolicy(config, lines, backend)
+            finishCycle(result.message, config, wifiStable = result.stable)
             return
         }
 
@@ -1405,22 +1416,25 @@ class MonitorService : Service() {
         )
     }
 
+    private data class WifiPolicyResult(val message: String, val stable: Boolean)
+
     private fun applyWifiPolicy(
         config: MonitorConfig,
         lines: List<SimLine>,
         backend: SwitchBackendInfo,
-    ): String {
+    ): WifiPolicyResult {
         val requested = buildList {
             if (config.wifiDataEnabled) add(SimRole.DATA to config.wifiDataSubId)
             if (config.wifiVoiceEnabled) add(SimRole.VOICE to config.wifiVoiceSubId)
             if (config.wifiSmsEnabled) add(SimRole.SMS to config.wifiSmsSubId)
         }
-        if (requested.isEmpty()) return "Wi-Fi接続中 · 復帰対象なし"
+        if (requested.isEmpty()) return WifiPolicyResult("Wi-Fi接続中 · 復帰対象なし", stable = true)
 
         val changed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         requested.forEach { (role, subId) ->
-            if (!powerManager.isInteractive) return "スリープ中 · Wi-Fi復帰を保留"
+            if (!powerManager.isInteractive)
+                return WifiPolicyResult("スリープ中 · Wi-Fi復帰を保留", stable = false)
             if (!backend.supports(role)) {
                 skipped += "${role.label}未対応"
                 return@forEach
@@ -1449,16 +1463,24 @@ class MonitorService : Service() {
         }
         switchAudit.observe("wifi_restore_result", lines)
         sims.refresh()
-        return when {
-            changed.isNotEmpty() && skipped.isNotEmpty() ->
-                "Wi-Fi復帰: ${changed.joinToString()} · ${skipped.joinToString()}"
-            changed.isNotEmpty() -> "Wi-Fi復帰: ${changed.joinToString()}"
-            skipped.isNotEmpty() -> "Wi-Fi復帰保留: ${skipped.joinToString()}"
-            else -> "Wi-Fi接続中 · 既定SIM復帰済み"
-        }
+        val message =
+            when {
+                changed.isNotEmpty() && skipped.isNotEmpty() ->
+                    "Wi-Fi復帰: ${changed.joinToString()} · ${skipped.joinToString()}"
+                changed.isNotEmpty() -> "Wi-Fi復帰: ${changed.joinToString()}"
+                skipped.isNotEmpty() -> "Wi-Fi復帰保留: ${skipped.joinToString()}"
+                else -> "Wi-Fi接続中 · 既定SIM復帰済み"
+            }
+        // 一部だけ復帰できた場合も、残りの対象は従来の間隔で再確認する。
+        return WifiPolicyResult(message, stable = skipped.isEmpty())
     }
 
-    private fun finishCycle(message: String, config: MonitorConfig, key: DecisionKey? = null) {
+    private fun finishCycle(
+        message: String,
+        config: MonitorConfig,
+        key: DecisionKey? = null,
+        wifiStable: Boolean = false,
+    ) {
         if (stopped.get()) return
         val nextCheckMs =
             MonitorTiming.nextDelayMs(
@@ -1467,6 +1489,7 @@ class MonitorService : Service() {
                 badSamples = badSamples,
                 requiredBadSamples = config.consecutiveFailures,
                 wifiRestoreOnly = !config.enabled && config.wifiRestoreEnabled,
+                wifiStable = wifiStable,
             )
         val ready = ShizukuBridge.isReady()
         val granted = ready && ShizukuBridge.isGranted()
@@ -2640,16 +2663,6 @@ class MonitorService : Service() {
                 "cellular_network_capabilities",
                 "network_capabilities",
                 "radio_topology",
-            )
-        private val CELLULAR_ONLY_TRIGGERS =
-            setOf(
-                "signal_level",
-                "network_type",
-                "radio_topology",
-                "data_connection",
-                "cellular_network_available",
-                "cellular_network_lost",
-                "cellular_network_capabilities",
             )
         private const val ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED =
             "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED"

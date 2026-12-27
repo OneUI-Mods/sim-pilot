@@ -15,6 +15,18 @@ internal object MonitorTiming {
     private const val WAKE_CONTEXT_MAX_AGE_MS = 30_000L
     // Wi-Fi復帰専用モードではNetworkCallbackが即時反応するため、定期ポーリング間隔を広げて負荷を抑える
     private const val WIFI_RESTORE_IDLE_INTERVAL_MS = 120_000L
+    // Wi-Fiの切断や既定回線の変更は通知で検出するため、復帰処理が不要な間は定期確認を減らす。
+    private const val WIFI_STABLE_IDLE_INTERVAL_MS = 300_000L
+    private val CELLULAR_ONLY_TRIGGERS =
+        setOf(
+            "signal_level",
+            "network_type",
+            "radio_topology",
+            "data_connection",
+            "cellular_network_available",
+            "cellular_network_lost",
+            "cellular_network_capabilities",
+        )
 
     fun shouldReplace(existingDeadline: Long, candidateDeadline: Long): Boolean =
         candidateDeadline < existingDeadline
@@ -54,6 +66,12 @@ internal object MonitorTiming {
         validated: Boolean,
     ): Boolean = measuredDegradation || weakSignal || latencyProbeFailed || !validated
 
+    fun shouldIgnoreRealtimeTrigger(
+        trigger: String,
+        autoSwitchEnabled: Boolean,
+        onWifi: Boolean,
+    ): Boolean = (!autoSwitchEnabled || onWifi) && trigger in CELLULAR_ONLY_TRIGGERS
+
     fun realtimeTriggerDelayMs(
         isNoisyTrigger: Boolean,
         baseDelayMs: Long,
@@ -78,7 +96,9 @@ internal object MonitorTiming {
         badSamples: Int,
         requiredBadSamples: Int,
         wifiRestoreOnly: Boolean = false,
+        wifiStable: Boolean = false,
     ): Long {
+        if (wifiStable) return maxOf(configuredIntervalMs, WIFI_STABLE_IDLE_INTERVAL_MS)
         if (!enabled && wifiRestoreOnly) {
             return maxOf(configuredIntervalMs, WIFI_RESTORE_IDLE_INTERVAL_MS)
         }

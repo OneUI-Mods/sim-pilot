@@ -70,6 +70,91 @@ class MonitorTimingTest {
     }
 
     @Test
+    fun stableWifiUsesAtLeastFiveMinutesEvenWithPreviousBadSamples() {
+        assertEquals(300_000L, MonitorTiming.nextDelayMs(30_000, true, 0, 3, wifiStable = true))
+        assertEquals(300_000L, MonitorTiming.nextDelayMs(30_000, true, 1, 3, wifiStable = true))
+        assertEquals(600_000L, MonitorTiming.nextDelayMs(600_000, true, 0, 3, wifiStable = true))
+    }
+
+    @Test
+    fun restoreOnlyModeExtendsPollingOnlyAfterWifiRestorationSettles() {
+        fun delay(stable: Boolean) =
+            MonitorTiming.nextDelayMs(
+                configuredIntervalMs = 30_000,
+                enabled = false,
+                badSamples = 0,
+                requiredBadSamples = 3,
+                wifiRestoreOnly = true,
+                wifiStable = stable,
+            )
+
+        assertEquals(120_000L, delay(stable = false))
+        assertEquals(300_000L, delay(stable = true))
+    }
+
+    @Test
+    fun withoutStableWifiNormalAndDegradedIntervalsArePreserved() {
+        assertEquals(30_000L, MonitorTiming.nextDelayMs(30_000, true, 0, 3, wifiStable = false))
+        assertEquals(3_000L, MonitorTiming.nextDelayMs(30_000, true, 1, 3, wifiStable = false))
+    }
+
+    @Test
+    fun cellularEventsRequireAutoSwitchAndANonWifiDefaultNetwork() {
+        val triggers =
+            listOf(
+                "signal_level",
+                "network_type",
+                "radio_topology",
+                "data_connection",
+                "cellular_network_available",
+                "cellular_network_lost",
+                "cellular_network_capabilities",
+            )
+        for (trigger in triggers) {
+            fun ignored(enabled: Boolean, onWifi: Boolean) =
+                MonitorTiming.shouldIgnoreRealtimeTrigger(trigger, enabled, onWifi)
+
+            assertTrue(trigger, ignored(enabled = true, onWifi = true))
+            assertTrue(trigger, ignored(enabled = false, onWifi = true))
+            assertTrue(trigger, ignored(enabled = false, onWifi = false))
+            assertFalse(trigger, ignored(enabled = true, onWifi = false))
+        }
+    }
+
+    @Test
+    fun wifiStillAcceptsDefaultNetworkSimAndCallChanges() {
+        val triggers =
+            listOf(
+                "network_available",
+                "network_lost",
+                "network_capabilities",
+                "active_subscriptions",
+                "default_subscription",
+                "default_setting",
+                "call_state",
+                "service_state",
+            )
+        for (trigger in triggers) {
+            assertFalse(
+                trigger,
+                MonitorTiming.shouldIgnoreRealtimeTrigger(
+                    trigger,
+                    autoSwitchEnabled = true,
+                    onWifi = true,
+                ),
+            )
+            assertFalse(
+                trigger,
+                MonitorTiming.shouldIgnoreRealtimeTrigger(
+                    trigger,
+                    autoSwitchEnabled = false,
+                    onWifi = true,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun burstCallbacksDoNotCountAsMultipleBadSamples() {
         assertTrue(
             MonitorTiming.shouldAcceptBadSample(currentCount = 0, lastAcceptedAt = 0, now = 10_000),
