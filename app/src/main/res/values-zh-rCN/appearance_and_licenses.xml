@@ -1,0 +1,18 @@
+<resources>
+    <string name="material_you_description">根据壁纸颜色调整应用配色（关闭后使用默认蓝色主题）</string>
+    <string name="material_you_unavailable">此设备不支持该功能，将使用默认蓝色主题</string>
+    <string name="catalog_app">本应用</string>
+    <string name="catalog_libraries">开源库</string>
+    <string name="catalog_summary">本应用及所用的开源库（共 %1$d 项）</string>
+    <string name="catalog_search">按名称、许可证或 ID 搜索</string>
+    <string name="catalog_empty">没有匹配的组件</string>
+    <string name="catalog_copied">已复制</string>
+    <string name="catalog_title">许可证</string>
+    <string name="catalog_back">返回</string>
+    <string name="catalog_error">无法加载此许可证。</string>
+    <string name="catalog_project">项目代码仓库</string>
+    <string name="catalog_rights">保留所有权利</string>
+    <string name="catalog_source">所有依赖项的署名信息请参阅源码包中的 THIRD_PARTY_NOTICES.md。</string>
+    <string name="catalog_usage">用于校验和整合 RIL 数据，并获取小区信息和无线参数。</string>
+    <string name="catalog_clear">清除搜索内容</string>
+</resources>

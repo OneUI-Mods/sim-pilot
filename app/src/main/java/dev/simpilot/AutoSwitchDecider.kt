@@ -13,7 +13,7 @@ data class QualitySample(
     val radioPenalty: Int = 0,
     val radioCapacityScore: Int? = null,
     val radioConfidence: Int = 0,
-    val radioReasons: List<String> = emptyList(),
+    val radioReasons: List<RadioReason> = emptyList(),
     val latencyProbeFailed: Boolean = false,
     val speedProbeFailed: Boolean = false,
     val connectivityProbeFailed: Boolean = false,
@@ -40,10 +40,36 @@ enum class QualityVerdict {
     INCONCLUSIVE,
 }
 
+sealed interface QualityReason {
+    data object OutOfService : QualityReason
+
+    data object Unvalidated : QualityReason
+
+    data class SignalDbm(val dbm: Int) : QualityReason
+
+    data class SignalLevel(val level: Int) : QualityReason
+
+    data class Rsrq(val db: Double) : QualityReason
+
+    data class Sinr(val db: Double) : QualityReason
+
+    data object RadioConfiguration : QualityReason
+
+    data class Latency(val ms: Long) : QualityReason
+
+    data class Speed(val kbps: Long) : QualityReason
+
+    data object ConnectivityProbeFailed : QualityReason
+
+    data object LatencyProbeFailed : QualityReason
+
+    data object SpeedProbeFailed : QualityReason
+}
+
 data class QualityAssessment(
     val verdict: QualityVerdict,
     val score: Int,
-    val reasons: List<String>,
+    val reasons: List<QualityReason>,
     val connectivityFailure: Boolean = false,
     val activeDegradation: Boolean = false,
 ) {
@@ -63,7 +89,7 @@ object AutoSwitchDecider {
             return QualityAssessment(
                 QualityVerdict.BAD,
                 100,
-                listOf("圏外"),
+                listOf(QualityReason.OutOfService),
                 connectivityFailure = true,
                 activeDegradation = true,
             )
@@ -74,31 +100,34 @@ object AutoSwitchDecider {
             return QualityAssessment(
                 QualityVerdict.BAD,
                 90,
-                listOf("インターネット未検証"),
+                listOf(QualityReason.Unvalidated),
                 connectivityFailure = true,
                 activeDegradation = true,
             )
         }
 
-        val reasons = mutableListOf<String>()
+        val reasons = mutableListOf<QualityReason>()
         var score =
             signalPenalty(sample, config).also { penalty ->
                 if (penalty > 0)
-                    reasons += "電波 ${sample.dbm?.let { "$it dBm" } ?: "${sample.signalLevel}/4"}"
+                    reasons +=
+                        sample.dbm?.let { QualityReason.SignalDbm(it) }
+                            ?: QualityReason.SignalLevel(sample.signalLevel)
             }
 
         val radioQualityPenalty = radioQualityPenalty(sample.rsrqDb, sample.sinrDb)
         score += radioQualityPenalty
         if (sample.rsrqDb != null && rsrqPenalty(sample.rsrqDb) > 0) {
-            reasons += "電波品質 RSRQ ${"%.1f".format(sample.rsrqDb)}dB"
+            reasons += QualityReason.Rsrq(sample.rsrqDb)
         }
         if (sample.sinrDb != null && sinrPenalty(sample.sinrDb) > 0) {
-            reasons += "雑音比 SINR ${"%.1f".format(sample.sinrDb)}dB"
+            reasons += QualityReason.Sinr(sample.sinrDb)
         }
 
         val radioStructurePenalty = sample.radioPenalty.coerceIn(0, 28)
         score += radioStructurePenalty
-        if (radioStructurePenalty > 0) reasons += sample.radioReasons.ifEmpty { listOf("無線構成") }
+        if (radioStructurePenalty > 0)
+            reasons += sample.radioReasons.ifEmpty { listOf(QualityReason.RadioConfiguration) }
 
         var activeDegradation = false
         var connectivityFailure = false
@@ -115,7 +144,7 @@ object AutoSwitchDecider {
                 }
             score += penalty
             if (penalty > 0) {
-                reasons += "遅延 ${latency}ms"
+                reasons += QualityReason.Latency(latency)
                 if (penalty >= 12) activeDegradation = true
             }
         }
@@ -133,7 +162,7 @@ object AutoSwitchDecider {
                 }
             score += penalty
             if (penalty > 0) {
-                reasons += "速度 ${speed}kbps"
+                reasons += QualityReason.Speed(speed)
                 activeDegradation = true
             }
         }
@@ -145,18 +174,18 @@ object AutoSwitchDecider {
             score = maxOf(score + 45, 85)
             connectivityFailure = true
             activeDegradation = true
-            reasons += "疎通プローブ失敗"
+            reasons += QualityReason.ConnectivityProbeFailed
         } else if (sample.latencyProbeFailed && sample.speedKbps == null) {
             score += 32
             activeDegradation = true
-            reasons += "遅延プローブ失敗"
+            reasons += QualityReason.LatencyProbeFailed
         } else if (
             sample.speedProbeFailed &&
                 (sample.latencyMs == null || sample.latencyMs > config.latencyThresholdMs)
         ) {
             score += 30
             activeDegradation = true
-            reasons += "速度プローブ失敗"
+            reasons += QualityReason.SpeedProbeFailed
         }
 
         val verdict =

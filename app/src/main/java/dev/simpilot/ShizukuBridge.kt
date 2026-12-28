@@ -16,13 +16,12 @@ object ShizukuBridge {
                 .getOrDefault(false)
 
     fun requestPermission(requestCode: Int): Result<Unit> = runCatching {
-        check(isReady()) { "Shizukuが切断されました" }
+        if (!isReady()) throw LocalizedAppException(R.string.error_shizuku_disconnected)
         Shizuku.requestPermission(requestCode)
     }
 
     fun backendInfo(): Result<SwitchBackendInfo> = runCatching {
-        check(isReady()) { "Shizukuが起動していません" }
-        check(isGranted()) { "Shizuku権限がありません" }
+        requireAccess()
         val raw = ShellUserServiceManager.requireService().describeBackend()
         val json = JSONObject(raw)
         val id = json.getString("id")
@@ -35,7 +34,7 @@ object ShizukuBridge {
             SimRole.entries.filterTo(linkedSetOf()) { transactions.has(it.name.lowercase()) }
         SwitchBackendInfo(
             id = id,
-            label = if (id == "unsupported") "$manufacturer / 未対応" else "$manufacturer / ISub",
+            manufacturer = manufacturer,
             supportedRoles = roles,
             raw = raw,
         )
@@ -43,12 +42,12 @@ object ShizukuBridge {
 
     fun setDefault(role: SimRole, subId: Int, beforeCommand: () -> Unit = {}): Result<Unit> =
         runCatching {
-            check(isReady()) { "Shizukuが起動していません" }
-            check(isGranted()) { "Shizuku権限がありません" }
+            requireAccess()
             val service = ShellUserServiceManager.requireService()
             beforeCommand()
             val response = service.setDefault(role.name.lowercase(), subId)
-            check(response.startsWith("OK:")) { "${role.label}切替に失敗: ${response.take(160)}" }
+            if (!response.startsWith("OK:"))
+                throw LocalizedAppException(R.string.error_switch_role, role, response.take(160))
             val deadline = SystemClock.elapsedRealtime() + VERIFY_TIMEOUT_MS
             while (
                 SwitchAudit.currentDefault(role) != subId &&
@@ -56,20 +55,37 @@ object ShizukuBridge {
             ) {
                 Thread.sleep(VERIFY_INTERVAL_MS)
             }
-            check(SwitchAudit.currentDefault(role) == subId) {
-                "${role.label}切替の反映を確認できません（target=$subId, response=${response.take(120)}）"
+            if (SwitchAudit.currentDefault(role) != subId) {
+                throw LocalizedAppException(
+                    R.string.error_switch_unconfirmed,
+                    role,
+                    subId,
+                    response.take(120),
+                )
             }
         }
 
     fun mobileUsageBytes(subId: Int, startTime: Long, endTime: Long): Result<Long> = runCatching {
-        check(isReady()) { "Shizukuが起動していません" }
-        check(isGranted()) { "Shizuku権限がありません" }
+        requireAccess()
         val json =
             JSONObject(
                 ShellUserServiceManager.requireService().mobileUsage(subId, startTime, endTime),
             )
-        check(!json.has("error")) { json.optString("error", "通信量を取得できません") }
+        if (json.has("error")) {
+            val messageRes =
+                if (json.optString("errorCode") == USAGE_SUMMARY_MISSING)
+                    R.string.error_usage_summary
+                else R.string.error_usage
+            throw LocalizedAppException(messageRes).apply {
+                initCause(IllegalStateException(json.optString("error")))
+            }
+        }
         json.getLong("totalBytes")
+    }
+
+    private fun requireAccess() {
+        if (!isReady()) throw LocalizedAppException(R.string.error_shizuku_not_running)
+        if (!isGranted()) throw LocalizedAppException(R.string.error_shizuku_permission)
     }
 
     private const val VERIFY_TIMEOUT_MS = 6_000L

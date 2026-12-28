@@ -10,6 +10,10 @@ import androidx.annotation.Keep
 import org.json.JSONObject
 import rikka.shizuku.SystemServiceHelper
 
+internal const val USAGE_SUMMARY_MISSING = "usage_summary_missing"
+
+private class MissingUsageSummary : IllegalStateException("Mobile usage summary not found")
+
 class ShellUserService : IShellService.Stub {
     private var serviceContext: Context? = null
 
@@ -86,6 +90,7 @@ class ShellUserService : IShellService.Stub {
             JSONObject()
                 .apply {
                     put("subId", subId)
+                    if (error is MissingUsageSummary) put("errorCode", USAGE_SUMMARY_MISSING)
                     put("error", error.javaClass.simpleName + ": " + error.message.orEmpty())
                 }
                 .toString()
@@ -94,7 +99,7 @@ class ShellUserService : IShellService.Stub {
     private fun usageFromNetstatsDump(subId: Int, startTime: Long, endTime: Long): Long {
         val output = runRawCommand("/system/bin/dumpsys", "netstats", "--full")
         return NetstatsDumpParser.parseMobileUsageBytes(output, subId, startTime, endTime)
-            ?: error("通信量の集計セクションがありません")
+            ?: throw MissingUsageSummary()
     }
 
     private fun resolution(): BackendResolution {

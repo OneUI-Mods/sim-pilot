@@ -39,7 +39,7 @@ class BootReceiver : BroadcastReceiver() {
         DiagnosticLog.info(
             context,
             "system_event",
-            "システム起動イベントを受信",
+            context.getString(R.string.log_system_event),
             mapOf(
                 "action" to action,
                 "userUnlocked" to unlocked,
@@ -54,13 +54,17 @@ class BootReceiver : BroadcastReceiver() {
                 MonitorService.start(context, testNow = forceCheck, reason = "system:$action")
             }
                 .onSuccess {
-                    DiagnosticLog.info(context, "service_start_requested", "システムイベントから監視開始を要求")
+                    DiagnosticLog.info(
+                        context,
+                        "service_start_requested",
+                        context.getString(R.string.log_start_requested),
+                    )
                 }
                 .onFailure {
                     DiagnosticLog.error(
                         context,
                         "service_start_failed",
-                        "システムイベントから監視を開始できませんでした",
+                        context.getString(R.string.log_start_failed),
                         error = it,
                     )
                 }

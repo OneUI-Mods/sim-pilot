@@ -71,7 +71,10 @@ class ShellUserServiceManagerTest {
             withWaitingThread(connector::requireService) { _, second ->
                 releaseBind.countDown()
                 assertSame(failure, first.awaitFailure())
-                assertTrue(second.awaitFailure() is IllegalStateException)
+                assertEquals(
+                    UserServiceConnectionException.Reason.CONNECTION_FAILED,
+                    (second.awaitFailure() as UserServiceConnectionException).reason,
+                )
             }
         }
         assertEquals(listOf(bindings.single() to false), unbindings)
@@ -93,8 +96,9 @@ class ShellUserServiceManagerTest {
                 if (bindings.size > 1) connection.onConnected(service)
             }
 
-        val thrown = assertThrows(IllegalStateException::class.java) { connector.requireService() }
-        assertEquals("Shizuku UserServiceの起動がタイムアウトしました", thrown.message)
+        val thrown =
+            assertThrows(UserServiceConnectionException::class.java) { connector.requireService() }
+        assertEquals(UserServiceConnectionException.Reason.TIMEOUT, thrown.reason)
         val first = bindings.single()
         assertEquals(listOf(first to false, first to true), unbindings)
         assertSame(service, connector.requireService())
@@ -110,8 +114,10 @@ class ShellUserServiceManagerTest {
         withWaitingThread(connector::requireService) { _, result ->
             connector.reset(unbindExisting = false)
             val failure = result.awaitFailure()
-            assertTrue(failure is IllegalStateException)
-            assertEquals("Shizuku UserServiceへ接続できません", failure.message)
+            assertEquals(
+                UserServiceConnectionException.Reason.CONNECTION_FAILED,
+                (failure as UserServiceConnectionException).reason,
+            )
         }
         assertTrue(unbindings.isEmpty())
         assertSame(service, connector.requireService())
@@ -129,7 +135,7 @@ class ShellUserServiceManagerTest {
                 }
             }
 
-        assertThrows(IllegalStateException::class.java) { connector.requireService() }
+        assertThrows(UserServiceConnectionException::class.java) { connector.requireService() }
         val expired = bindings.single()
         assertSame(service, connector.requireService())
         expired.onConnected(FakeService())
@@ -147,8 +153,9 @@ class ShellUserServiceManagerTest {
                 else connection.onConnected(service)
             }
 
-        val thrown = assertThrows(IllegalStateException::class.java) { connector.requireService() }
-        assertEquals("Shizuku UserServiceへ接続できません", thrown.message)
+        val thrown =
+            assertThrows(UserServiceConnectionException::class.java) { connector.requireService() }
+        assertEquals(UserServiceConnectionException.Reason.CONNECTION_FAILED, thrown.reason)
         assertSame(service, connector.requireService())
         bindings.last().onDisconnected()
         assertSame(service, connector.requireService())
@@ -189,8 +196,9 @@ class ShellUserServiceManagerTest {
                 connection.onConnected(if (bindings.size == 1) null else service)
             }
 
-        val thrown = assertThrows(IllegalStateException::class.java) { connector.requireService() }
-        assertEquals("Shizuku UserServiceへ接続できません", thrown.message)
+        val thrown =
+            assertThrows(UserServiceConnectionException::class.java) { connector.requireService() }
+        assertEquals(UserServiceConnectionException.Reason.CONNECTION_FAILED, thrown.reason)
         assertSame(service, connector.requireService())
         assertEquals(2, bindings.size)
     }

@@ -14,8 +14,8 @@ android {
         applicationId = "dev.simpilot"
         minSdk = 31
         targetSdk = 37
-        versionCode = 40
-        versionName = "1.11.10"
+        versionCode = 41
+        versionName = "1.11.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -26,8 +26,8 @@ android {
     }
 
     androidResources {
-        // 対応ロケール（英語・日本語）のみを APK に収録する
-        localeFilters += listOf("en", "ja")
+        // 対応ロケールのみを APK に収録する
+        localeFilters += listOf("en", "ja", "ko", "zh-rCN")
     }
 
     dependenciesInfo {

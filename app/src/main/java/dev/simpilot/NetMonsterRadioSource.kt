@@ -3,6 +3,7 @@ package dev.simpilot
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.SystemClock
+import androidx.annotation.StringRes
 import cz.mroczis.netmonster.core.factory.NetMonsterFactory
 import cz.mroczis.netmonster.core.model.band.BandGsm
 import cz.mroczis.netmonster.core.model.band.BandLte
@@ -141,7 +142,12 @@ internal class NetMonsterRadioSource(context: Context) {
                         add("plmn", "PLMN", listOf(network.mcc, network.mnc).joinToString(""))
                         add("mcc", "MCC", network.mcc)
                         add("mnc", "MNC", network.mnc)
-                        add("iso", "国コード", network.iso)
+                        add(
+                            "iso",
+                            "Country code",
+                            network.iso,
+                            labelRes = R.string.radio_country_code,
+                        )
                     }
                 },
             band = bandFields(cell),
@@ -165,14 +171,24 @@ internal class NetMonsterRadioSource(context: Context) {
     private fun bandFields(cell: ICell): List<RadioField> = fields {
         cell.band?.let { band ->
             val prefix = if (cell is CellNr) "n" else if (band.number != null) "B" else ""
-            add("band", "バンド", band.number?.let { "$prefix$it" } ?: band.name)
-            add("bandNumber", "バンド番号", band.number)
-            add("bandName", "バンド名", band.name)
-            add("channel", "チャンネル", band.channelNumber)
+            add(
+                "band",
+                "Band",
+                band.number?.let { "$prefix$it" } ?: band.name,
+                labelRes = R.string.radio_band,
+            )
+            add("bandNumber", "Band number", band.number, labelRes = R.string.radio_band_number)
+            add("bandName", "Band name", band.name, labelRes = R.string.radio_band_name)
+            add("channel", "Channel", band.channelNumber, labelRes = R.string.radio_channel)
             when (band) {
                 is BandNr -> {
                     add("downlinkArfcn", "NR-ARFCN", band.downlinkArfcn)
-                    add("downlinkFrequencyKhz", "下り周波数 (kHz)", band.downlinkFrequency)
+                    add(
+                        "downlinkFrequencyKhz",
+                        "Downlink frequency (kHz)",
+                        band.downlinkFrequency,
+                        labelRes = R.string.radio_downlink_frequency,
+                    )
                 }
                 is BandLte -> add("downlinkEarfcn", "EARFCN", band.downlinkEarfcn)
                 is BandWcdma -> add("downlinkUarfcn", "UARFCN", band.downlinkUarfcn)
@@ -181,16 +197,22 @@ internal class NetMonsterRadioSource(context: Context) {
             }
         }
         if (cell is CellLte) {
-            add("bandwidthKhz", "帯域幅 (kHz)", cell.bandwidth)
+            add(
+                "bandwidthKhz",
+                "Bandwidth (kHz)",
+                cell.bandwidth,
+                labelRes = R.string.radio_bandwidth,
+            )
             add(
                 "aggregatedBands",
-                "CAバンド",
+                "CA bands",
                 cell.aggregatedBands
                     .mapNotNull { aggregated ->
                         aggregated.number?.let { "B$it" } ?: aggregated.name
                     }
                     .joinToString(" + ")
                     .ifBlank { null },
+                labelRes = R.string.radio_ca_bands,
             )
         }
     }
@@ -200,7 +222,7 @@ internal class NetMonsterRadioSource(context: Context) {
             is CellLte -> {
                 add("eci", "ECI", cell.eci)
                 add("enb", "eNodeB", cell.enb)
-                add("cid", "Cell ID", cell.cid)
+                add("cid", "Cell ID", cell.cid, labelRes = R.string.radio_cell_id)
                 add("tac", "TAC", cell.tac)
                 add("pci", "PCI", cell.pci)
                 add("ecgi", "ECGI", cell.ecgi)
@@ -212,7 +234,7 @@ internal class NetMonsterRadioSource(context: Context) {
             }
             is CellWcdma -> {
                 add("ci", "CI", cell.ci)
-                add("cid", "Cell ID", cell.cid)
+                add("cid", "Cell ID", cell.cid, labelRes = R.string.radio_cell_id)
                 add("rnc", "RNC", cell.rnc)
                 add("lac", "LAC", cell.lac)
                 add("psc", "PSC", cell.psc)
@@ -220,14 +242,14 @@ internal class NetMonsterRadioSource(context: Context) {
             }
             is CellTdscdma -> {
                 add("ci", "CI", cell.ci)
-                add("cid", "Cell ID", cell.cid)
+                add("cid", "Cell ID", cell.cid, labelRes = R.string.radio_cell_id)
                 add("rnc", "RNC", cell.rnc)
                 add("lac", "LAC", cell.lac)
                 add("cpid", "CPID", cell.cpid)
                 add("cgi", "CGI", cell.cgi)
             }
             is CellGsm -> {
-                add("cid", "Cell ID", cell.cid)
+                add("cid", "Cell ID", cell.cid, labelRes = R.string.radio_cell_id)
                 add("lac", "LAC", cell.lac)
                 add("bsic", "BSIC", cell.bsic)
                 add("ncc", "NCC", cell.ncc)
@@ -238,8 +260,18 @@ internal class NetMonsterRadioSource(context: Context) {
                 add("sid", "SID", cell.sid)
                 add("nid", "NID", cell.nid)
                 add("bid", "BID", cell.bid)
-                add("latitude", "基地局緯度", cell.lat)
-                add("longitude", "基地局経度", cell.lon)
+                add(
+                    "latitude",
+                    "Base station latitude",
+                    cell.lat,
+                    labelRes = R.string.radio_latitude,
+                )
+                add(
+                    "longitude",
+                    "Base station longitude",
+                    cell.lon,
+                    labelRes = R.string.radio_longitude,
+                )
             }
         }
     }
@@ -248,32 +280,60 @@ internal class NetMonsterRadioSource(context: Context) {
         when (cell) {
             is CellLte ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("rssi", "RSSI", rssi, "dBm")
                     add("rsrp", "RSRP", rsrp, "dBm")
                     add("rsrq", "RSRQ", rsrq, "dB")
                     add("snr", "SNR / SINR", snr, "dB")
                     add("cqi", "CQI", cqi)
-                    add("timingAdvance", "Timing Advance", timingAdvance)
+                    add(
+                        "timingAdvance",
+                        "Timing advance",
+                        timingAdvance,
+                        labelRes = R.string.radio_timing_advance,
+                    )
                     add("rssiAsu", "RSSI ASU", rssiAsu)
                     add("rsrpAsu", "RSRP ASU", rsrpAsu)
                 }
             is CellNr ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("ssRsrp", "SS-RSRP", ssRsrp, "dBm")
                     add("ssRsrq", "SS-RSRQ", ssRsrq, "dB")
                     add("ssSinr", "SS-SINR", ssSinr, "dB")
                     add("csiRsrp", "CSI-RSRP", csiRsrp, "dBm")
                     add("csiRsrq", "CSI-RSRQ", csiRsrq, "dB")
                     add("csiSinr", "CSI-SINR", csiSinr, "dB")
-                    add("timingAdvance", "Timing Advance", timingAdvance)
+                    add(
+                        "timingAdvance",
+                        "Timing advance",
+                        timingAdvance,
+                        labelRes = R.string.radio_timing_advance,
+                    )
                     add("ssRsrpAsu", "SS-RSRP ASU", ssRsrpAsu)
                     add("csiRsrpAsu", "CSI-RSRP ASU", csiRsrpAsu)
                 }
             is CellWcdma ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("rssi", "RSSI", rssi, "dBm")
                     add("rscp", "RSCP", rscp, "dBm")
                     add("ecno", "Ec/No", ecno, "dB")
@@ -284,7 +344,13 @@ internal class NetMonsterRadioSource(context: Context) {
                 }
             is CellTdscdma ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("rssi", "RSSI", rssi, "dBm")
                     add("rscp", "RSCP", rscp, "dBm")
                     add("bitErrorRate", "BER", bitErrorRate)
@@ -293,16 +359,39 @@ internal class NetMonsterRadioSource(context: Context) {
                 }
             is CellGsm ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("rssi", "RSSI", rssi, "dBm")
                     add("bitErrorRate", "BER", bitErrorRate)
-                    add("timingAdvance", "Timing Advance", timingAdvance)
+                    add(
+                        "timingAdvance",
+                        "Timing advance",
+                        timingAdvance,
+                        labelRes = R.string.radio_timing_advance,
+                    )
                     add("asu", "ASU", asu)
-                    add("distanceToCellMeters", "推定距離", getDistanceToCell(), "m")
+                    add(
+                        "distanceToCellMeters",
+                        "Estimated distance",
+                        getDistanceToCell(),
+                        "m",
+                        labelRes = R.string.radio_distance,
+                    )
                 }
             is CellCdma ->
                 with(cell.signal) {
-                    add("dbm", "代表値", dbm, "dBm")
+                    add(
+                        "dbm",
+                        "Reference signal strength",
+                        dbm,
+                        "dBm",
+                        labelRes = R.string.radio_reference,
+                    )
                     add("cdmaRssi", "CDMA RSSI", cdmaRssi, "dBm")
                     add("cdmaEcio", "CDMA Ec/Io", cdmaEcio, "dB")
                     add("evdoRssi", "EVDO RSSI", evdoRssi, "dBm")
@@ -318,9 +407,16 @@ internal class NetMonsterRadioSource(context: Context) {
     private class RadioFieldBuilder {
         val values = mutableListOf<RadioField>()
 
-        fun add(key: String, label: String, value: Any?, unit: String? = null) {
+        fun add(
+            key: String,
+            label: String,
+            value: Any?,
+            unit: String? = null,
+            @StringRes labelRes: Int? = null,
+        ) {
             if (value == null || value.toString().isBlank()) return
-            values += RadioField(key, label, value.toString() + unit?.let { " $it" }.orEmpty())
+            values +=
+                RadioField(key, label, value.toString() + unit?.let { " $it" }.orEmpty(), labelRes)
         }
     }
 

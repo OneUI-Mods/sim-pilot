@@ -95,7 +95,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -112,6 +114,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -135,7 +139,7 @@ class MainActivity : ComponentActivity() {
         DiagnosticLog.info(
             this,
             "activity_opened",
-            "アプリ画面を起動",
+            getString(R.string.log_activity_opened),
             mapOf("userUnlocked" to getSystemService(UserManager::class.java).isUserUnlocked),
         )
         splash.setOnExitAnimationListener { provider ->
@@ -196,8 +200,8 @@ class MainActivity : ComponentActivity() {
                 shizukuGranted = granted,
                 switchBackend =
                     when {
-                        !ready -> "Shizukuの起動待ち"
-                        !granted -> "Shizuku許可後に確認"
+                        !ready -> getString(R.string.shizuku_waiting)
+                        !granted -> getString(R.string.shizuku_check_after_grant)
                         else -> it.switchBackend
                     },
                 backendChecked = if (granted) it.backendChecked else false,
@@ -307,6 +311,7 @@ private fun SimPilotApp(
     onDynamicColorChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val preferences = remember(context) { AppPreferences(context) }
     val snapshot by AppState.snapshot.collectAsStateWithLifecycle()
     val config by preferences.config.collectAsStateWithLifecycle()
@@ -374,7 +379,7 @@ private fun SimPilotApp(
             .onSuccess { info ->
                 AppState.update {
                     it.copy(
-                        switchBackend = info.label,
+                        switchBackend = info.formatLabel(context),
                         backendChecked = true,
                         supportedRoles = info.supportedRoles,
                     )
@@ -382,7 +387,7 @@ private fun SimPilotApp(
                 DiagnosticLog.info(
                     context,
                     "switch_backend_detected",
-                    "アプリ画面で端末のSIM切替方式を確認",
+                    resources.getString(R.string.log_ui_backend),
                     mapOf(
                         "backend" to info.id,
                         "roles" to info.supportedRoles.joinToString(",") { it.name.lowercase() },
@@ -393,7 +398,7 @@ private fun SimPilotApp(
             .onFailure {
                 AppState.update {
                     it.copy(
-                        switchBackend = "切替方式を確認できません",
+                        switchBackend = resources.getString(R.string.backend_unknown),
                         backendChecked = true,
                         supportedRoles = emptySet(),
                     )
@@ -401,7 +406,7 @@ private fun SimPilotApp(
                 DiagnosticLog.warn(
                     context,
                     "switch_backend_failed",
-                    "アプリ画面で切替方式を確認できませんでした",
+                    resources.getString(R.string.log_ui_backend_failed),
                     error = it,
                 )
             }
@@ -432,7 +437,7 @@ private fun SimPilotApp(
                                 DiagnosticLog.info(
                                     context,
                                     "radio_page_snapshot",
-                                    "無線ページでNetMonster Coreの全取得値を保存",
+                                    resources.getString(R.string.log_radio_page),
                                     mapOf(
                                         "source" to "radio_page_5s",
                                         "subId" to subId,
@@ -458,7 +463,7 @@ private fun SimPilotApp(
         DiagnosticLog.info(
             context,
             "config_changed",
-            "監視設定を変更",
+            resources.getString(R.string.log_config_changed),
             mapOf(
                 "monitorEnabled" to next.enabled,
                 "wifiRestoreEnabled" to next.wifiRestoreEnabled,
@@ -488,7 +493,7 @@ private fun SimPilotApp(
         DiagnosticLog.info(
             context,
             "data_plans_changed",
-            "SIM別データプラン設定を変更",
+            resources.getString(R.string.log_plans_changed),
             mapOf(
                 "configuredSubIds" to
                     next.filter { it.enabled }.joinToString(",") { it.subId.toString() },
@@ -507,13 +512,15 @@ private fun SimPilotApp(
                     shizukuGranted = false,
                     backendChecked = false,
                     supportedRoles = emptySet(),
-                    status = "Shizukuの権限を要求できません",
+                    status =
+                        error.formatMessage(context)
+                            ?: resources.getString(R.string.error_permission_request),
                 )
             }
             DiagnosticLog.warn(
                 context,
                 "permission_request_failed",
-                "Shizukuの権限要求に失敗",
+                resources.getString(R.string.log_permission_failed),
                 error = error,
             )
         }
@@ -521,7 +528,15 @@ private fun SimPilotApp(
 
     fun switch(role: SimRole, subId: Int) {
         if (snapshot.backendChecked && role !in snapshot.supportedRoles) {
-            AppState.update { it.copy(status = "この端末では${role.label}SIM切替に未対応です") }
+            AppState.update {
+                it.copy(
+                    status =
+                        resources.getString(
+                            R.string.error_switch_unsupported,
+                            resources.getString(role.labelRes),
+                        ),
+                )
+            }
             return
         }
         if (!snapshot.shizukuGranted) {
@@ -544,7 +559,11 @@ private fun SimPilotApp(
                 val switchedAt = preferences.lastSwitchAt
                 AppState.update {
                     it.copy(
-                        status = "${role.label}を切り替えました",
+                        status =
+                            resources.getString(
+                                R.string.switch_success,
+                                resources.getString(role.labelRes),
+                            ),
                         lastSwitchAt = if (role == SimRole.DATA) switchedAt else it.lastSwitchAt,
                     )
                 }
@@ -553,7 +572,11 @@ private fun SimPilotApp(
                 switchAudit.observe("ui_manual_result", refreshed)
             } else {
                 AppState.update {
-                    it.copy(status = result.exceptionOrNull()?.message ?: "切替に失敗しました")
+                    it.copy(
+                        status =
+                            result.exceptionOrNull()?.formatMessage(context)
+                                ?: resources.getString(R.string.error_switch),
+                    )
                 }
             }
             busyRole = null
@@ -660,7 +683,10 @@ private fun SimPilotApp(
                                 AutoCard(
                                     config = config,
                                     running = snapshot.monitorRunning,
-                                    backend = snapshot.switchBackend,
+                                    backend =
+                                        snapshot.switchBackend.ifBlank {
+                                            stringResource(R.string.switch_backend_checking)
+                                        },
                                     onChange = ::persist,
                                     onTest = {
                                         MonitorService.start(
@@ -673,12 +699,12 @@ private fun SimPilotApp(
                             }
                             item {
                                 Text(
-                                    "既定SIM",
+                                    stringResource(R.string.default_sim),
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    "データ・通話・メッセージは独立して変更されます",
+                                    stringResource(R.string.default_sim_detail),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -825,19 +851,19 @@ private fun AppNavigationBar(
             selected = selected == AppPage.HOME,
             onClick = { onSelected(AppPage.HOME) },
             icon = { Icon(Icons.Rounded.Home, null) },
-            label = { Text("ホーム") },
+            label = { Text(stringResource(R.string.tab_home)) },
         )
         NavigationBarItem(
             selected = selected == AppPage.RADIO,
             onClick = { onSelected(AppPage.RADIO) },
             icon = { Icon(painterResource(R.drawable.ic_cell_tower), null) },
-            label = { Text("無線") },
+            label = { Text(stringResource(R.string.tab_radio)) },
         )
         NavigationBarItem(
             selected = selected == AppPage.SETTINGS,
             onClick = { onSelected(AppPage.SETTINGS) },
             icon = { Icon(Icons.Rounded.Settings, null) },
-            label = { Text("設定") },
+            label = { Text(stringResource(R.string.tab_settings)) },
         )
     }
 }
@@ -873,13 +899,13 @@ private fun Hero(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "SIM Pilot",
+                            stringResource(R.string.app_name),
                             color = colors.onPrimary,
                             fontSize = 26.sp,
                             fontWeight = FontWeight.Black,
                         )
                         Text(
-                            "DSDV SMART FAILOVER",
+                            stringResource(R.string.app_tagline),
                             color = colors.onPrimary.copy(alpha = .76f),
                             fontSize = 11.sp,
                             letterSpacing = 1.7.sp,
@@ -897,7 +923,10 @@ private fun Hero(
                             ),
                     )
                     Spacer(Modifier.width(9.dp))
-                    AnimatedContent(snapshot.status, label = "status") { status ->
+                    AnimatedContent(
+                        snapshot.status.ifBlank { stringResource(R.string.status_initializing) },
+                        label = "status",
+                    ) { status ->
                         Text(
                             status,
                             color = colors.onPrimary,
@@ -933,15 +962,22 @@ private fun ShizukuCard(ready: Boolean, onRequest: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (ready) "Shizukuの許可が必要" else "Shizukuを起動してください",
+                    if (ready) stringResource(R.string.shizuku_permission_required)
+                    else stringResource(R.string.shizuku_start),
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    if (ready) "通常版／Shizuku Plusのshell権限を使用します" else "ShizukuまたはShizuku Plusを起動します",
+                    if (ready) stringResource(R.string.shizuku_permission_detail)
+                    else stringResource(R.string.shizuku_start_detail),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Button(onClick = onRequest) { Text(if (ready) "許可" else "開く") }
+            Button(onClick = onRequest) {
+                Text(
+                    if (ready) stringResource(R.string.action_allow)
+                    else stringResource(R.string.action_open),
+                )
+            }
         }
     }
 }
@@ -970,12 +1006,13 @@ private fun AutoCard(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "データSIMを自動切替",
+                        stringResource(R.string.auto_switch),
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        if (config.enabled && running) "バックグラウンドで監視中" else "通信品質の低下を検知して切替",
+                        if (config.enabled && running) stringResource(R.string.monitor_background)
+                        else stringResource(R.string.auto_switch_detail),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -989,14 +1026,14 @@ private fun AutoCard(
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f),
                     )
-                    FollowSwitch("通話もデータSIMに追従", config.followVoice) {
+                    FollowSwitch(stringResource(R.string.follow_voice), config.followVoice) {
                         onChange { copy(followVoice = it) }
                     }
-                    FollowSwitch("メッセージもデータSIMに追従", config.followSms) {
+                    FollowSwitch(stringResource(R.string.follow_sms), config.followSms) {
                         onChange { copy(followSms = it) }
                     }
                     Text(
-                        "追従はそれぞれ独立。OFFなら現在のSIMを維持します。",
+                        stringResource(R.string.follow_detail),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1009,7 +1046,7 @@ private fun AutoCard(
             ) {
                 Icon(Icons.Rounded.Refresh, null)
                 Spacer(Modifier.width(8.dp))
-                Text("今すぐ品質テスト")
+                Text(stringResource(R.string.test_now))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -1020,7 +1057,7 @@ private fun AutoCard(
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "切替方式: $backend",
+                    stringResource(R.string.switch_method, backend),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1066,14 +1103,14 @@ private fun RoleCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    role.label,
+                    stringResource(role.labelRes),
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (busyRole == role) {
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "切替中…",
+                        stringResource(R.string.switch_in_progress),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -1093,13 +1130,16 @@ private fun RoleCard(
             }
             if (lines.isEmpty()) {
                 Text(
-                    "有効なSIMがありません",
+                    stringResource(R.string.no_active_sim),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (!roleSupported) {
                 Text(
-                    "この端末では${role.label}SIMの切替方式を検出できません",
+                    stringResource(
+                        R.string.switch_method_unavailable,
+                        stringResource(role.labelRes),
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1120,21 +1160,31 @@ private fun QualityCard(snapshot: AppSnapshot) {
                 Icon(painterResource(R.drawable.ic_cell_tower), null)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "直近の品質",
+                    stringResource(R.string.latest_quality),
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Metric("応答", snapshot.lastLatencyMs?.let { "${it} ms" } ?: "—", Modifier.weight(1f))
                 Metric(
-                    "実効速度",
-                    snapshot.lastSpeedKbps?.let {
-                        if (it >= 1000) "%.1f Mbps".format(it / 1000.0) else "$it kbps"
-                    } ?: "—",
+                    stringResource(R.string.metric_latency),
+                    snapshot.lastLatencyMs?.let { stringResource(R.string.unit_ms, it) }
+                        ?: stringResource(R.string.value_unavailable),
                     Modifier.weight(1f),
                 )
-                Metric("低品質", "${snapshot.badSamples} 回", Modifier.weight(1f))
+                Metric(
+                    stringResource(R.string.metric_speed),
+                    snapshot.lastSpeedKbps?.let {
+                        if (it >= 1000) stringResource(R.string.unit_mbps, it / 1000.0)
+                        else stringResource(R.string.unit_kbps, it)
+                    } ?: stringResource(R.string.value_unavailable),
+                    Modifier.weight(1f),
+                )
+                Metric(
+                    stringResource(R.string.metric_poor),
+                    stringResource(R.string.unit_count, snapshot.badSamples),
+                    Modifier.weight(1f),
+                )
             }
         }
     }
@@ -1166,7 +1216,11 @@ private fun Metric(label: String, value: String, modifier: Modifier) {
 @Composable
 private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int, DataUsageState>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("回線状態", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            stringResource(R.string.line_status),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+        )
         if (lines.isEmpty()) {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -1176,7 +1230,7 @@ private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int,
                     ),
             ) {
                 Text(
-                    "有効なSIMは検出されていません",
+                    stringResource(R.string.no_sim_detected),
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1198,7 +1252,7 @@ private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int,
                             else MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
                         Text(
-                            "${line.slotIndex + 1}",
+                            stringResource(R.string.sim_slot, line.slotIndex + 1),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             color =
                                 if (line.subId == dataSubId) MaterialTheme.colorScheme.onPrimary
@@ -1210,16 +1264,25 @@ private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int,
                         Text(line.title, fontWeight = FontWeight.Bold)
                         val usage = dataUsage[line.subId]
                         Text(
-                            buildString {
-                                append(line.subtitle)
-                                usage?.let {
-                                    append(
+                            listOfNotNull(
+                                    stringResource(
+                                        R.string.sim_line,
+                                        line.slotIndex + 1,
+                                        line.carrierName.ifBlank {
+                                            stringResource(R.string.sim_line_fallback)
+                                        },
+                                    ),
+                                    usage?.let {
                                         if (it.available)
-                                            " · 残り ${formatGb(it.remainingBytes)} / ${formatGb(it.capacityBytes)} GB"
-                                        else " · 通信量取得待ち",
-                                    )
-                                }
-                            },
+                                            stringResource(
+                                                R.string.data_remaining,
+                                                it.remainingBytes.toDouble() / GB,
+                                                it.capacityBytes.toDouble() / GB,
+                                            )
+                                        else stringResource(R.string.usage_pending)
+                                    },
+                                )
+                                .joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1227,7 +1290,8 @@ private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int,
                     Column(horizontalAlignment = Alignment.End) {
                         Text(line.networkType, fontWeight = FontWeight.Bold)
                         Text(
-                            line.dbm?.let { "$it dBm" } ?: signalText(line.signalLevel),
+                            line.dbm?.let { stringResource(R.string.unit_dbm, it) }
+                                ?: signalText(line.signalLevel),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -1237,7 +1301,10 @@ private fun SimDetails(lines: List<SimLine>, dataSubId: Int, dataUsage: Map<Int,
     }
 }
 
-private fun signalText(level: Int) = if (level < 0) "取得中" else "電波 $level/4"
+@Composable
+private fun signalText(level: Int) =
+    if (level < 0) stringResource(R.string.signal_loading)
+    else stringResource(R.string.signal_level, level)
 
 @Composable
 private fun RadioDetailsPage(
@@ -1270,25 +1337,29 @@ private fun RadioDetailsPage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "無線状態",
+                            stringResource(R.string.radio_status),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "接続セル・副セル・近隣セルを5秒ごとに観測",
+                            stringResource(R.string.radio_interval),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(onClick = onRefresh, enabled = !refreshing && locationGranted) {
-                        Icon(Icons.Rounded.Refresh, if (refreshing) "更新中" else "今すぐ更新")
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            if (refreshing) stringResource(R.string.radio_refreshing)
+                            else stringResource(R.string.radio_refresh),
+                        )
                     }
                 }
             }
             if (!locationGranted) {
                 item {
                     FilledTonalButton(onClick = onLocationPermission) {
-                        Text("セルの詳細を表示するため、正確な位置情報を許可")
+                        Text(stringResource(R.string.radio_location_permission))
                     }
                 }
             }
@@ -1298,7 +1369,7 @@ private fun RadioDetailsPage(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
-                        "NetMonster Coreが端末から返された値を検証・統合して表示します。端末や基地局が公開しない項目は表示されません。セル識別子や基地局座標は位置を推測できる情報です。",
+                        stringResource(R.string.radio_explanation),
                         Modifier.padding(15.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1306,7 +1377,12 @@ private fun RadioDetailsPage(
                 }
             }
             if (lines.isEmpty()) {
-                item { Text("有効なSIMがありません", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item {
+                    Text(
+                        stringResource(R.string.no_active_sim),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (lines.isNotEmpty()) {
                 item {
@@ -1315,7 +1391,15 @@ private fun RadioDetailsPage(
                             FilterChip(
                                 selected = line.subId == selectedSubId,
                                 onClick = { selectedSubId = line.subId },
-                                label = { Text("SIM ${line.slotIndex + 1} · ${line.title}") },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            R.string.sim_line,
+                                            line.slotIndex + 1,
+                                            line.title,
+                                        ),
+                                    )
+                                },
                             )
                         }
                     }
@@ -1329,7 +1413,13 @@ private fun RadioDetailsPage(
 }
 
 @Composable
+private fun radioDecimal(value: Double?): String =
+    value?.let { stringResource(R.string.radio_decimal, it) }
+        ?: stringResource(R.string.value_unavailable)
+
+@Composable
 private fun RadioLineDetails(line: SimLine) {
+    val context = LocalContext.current
     val radio = line.radio
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -1340,7 +1430,7 @@ private fun RadioLineDetails(line: SimLine) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                     Text(
-                        "${line.slotIndex + 1}",
+                        stringResource(R.string.sim_slot, line.slotIndex + 1),
                         Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         fontWeight = FontWeight.Bold,
                     )
@@ -1353,18 +1443,23 @@ private fun RadioLineDetails(line: SimLine) {
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        "subId ${line.subId} · ${radio?.technology ?: line.networkType}",
+                        stringResource(
+                            R.string.radio_subscription,
+                            line.subId,
+                            radio?.technology ?: line.networkType,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Text(
-                    radio?.referenceDbm?.let { "$it dBm" } ?: "取得待ち",
+                    radio?.referenceDbm?.let { stringResource(R.string.unit_dbm, it) }
+                        ?: stringResource(R.string.radio_pending),
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
             if (radio == null) {
                 Text(
-                    "取得中です。電話と位置情報の権限を確認してください。",
+                    stringResource(R.string.radio_check_permissions),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1372,32 +1467,58 @@ private fun RadioLineDetails(line: SimLine) {
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
             RadioDetailRow(
-                "セル構成",
-                "Primary ${if (radio.primaryConnected) 1 else 0} · Secondary ${radio.secondaryCellCount} · Neighbor ${radio.neighboringCellCount}",
+                stringResource(R.string.radio_cell_layout),
+                stringResource(
+                    R.string.radio_cell_counts,
+                    if (radio.primaryConnected) 1 else 0,
+                    radio.secondaryCellCount,
+                    radio.neighboringCellCount,
+                ),
             )
             RadioDetailRow(
-                "代表バンド",
-                listOfNotNull(radio.bandLabel, radio.channelNumber?.let { "CH $it" })
+                stringResource(R.string.radio_main_band),
+                listOfNotNull(
+                        radio.bandLabel,
+                        radio.channelNumber?.let {
+                            stringResource(R.string.radio_channel_value, it)
+                        },
+                    )
                     .joinToString(" · ")
-                    .ifBlank { "—" },
+                    .ifBlank { stringResource(R.string.value_unavailable) },
             )
             RadioDetailRow(
-                "品質",
-                "RSRP ${radio.rsrpDbm?.let { "%.1f".format(it) } ?: "—"} · RSRQ ${radio.rsrqDb?.let { "%.1f".format(it) } ?: "—"} · SINR ${radio.sinrDb?.let { "%.1f".format(it) } ?: "—"}",
+                stringResource(R.string.radio_quality),
+                stringResource(
+                    R.string.radio_quality_values,
+                    radioDecimal(radio.rsrpDbm),
+                    radioDecimal(radio.rsrqDb),
+                    radioDecimal(radio.sinrDb),
+                ),
             )
             val intelligence = RadioIntelligence.assess(radio)
             RadioDetailRow(
-                "無線評価",
-                "減点 ${intelligence.penalty} · 余力 ${intelligence.capacityScore} · 信頼度 ${intelligence.confidence}%",
+                stringResource(R.string.radio_assessment),
+                stringResource(
+                    R.string.radio_scores,
+                    intelligence.penalty,
+                    intelligence.capacityScore,
+                    intelligence.confidence,
+                ),
             )
             if (intelligence.reasons.isNotEmpty()) {
-                RadioDetailRow("評価理由", intelligence.reasons.joinToString(" · "))
+                RadioDetailRow(
+                    stringResource(R.string.radio_reasons),
+                    intelligence.reasons.joinToString(" · ") { it.format(context) },
+                )
             }
             if (radio.aggregatedBands.isNotEmpty()) {
-                RadioDetailRow("CA", radio.aggregatedBands.joinToString(" + "))
+                RadioDetailRow(
+                    stringResource(R.string.radio_ca),
+                    radio.aggregatedBands.joinToString(" + "),
+                )
             }
             Text(
-                "観測セル ${radio.cells.size}件",
+                stringResource(R.string.radio_observed_cells, radio.cells.size),
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleMedium,
             )
@@ -1417,9 +1538,21 @@ private fun RadioCellCard(index: Int, cell: RadioCellObservation) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("#$index  ${cell.title}", fontWeight = FontWeight.Bold)
                     Text(
-                        cell.connection + if (cell.connectionInferred) "（推定）" else "",
+                        stringResource(R.string.radio_cell_title, index, cell.title),
+                        fontWeight = FontWeight.Bold,
+                    )
+                    val connection =
+                        when (cell.connection) {
+                            "Primary" -> stringResource(R.string.radio_primary)
+                            "Secondary" -> stringResource(R.string.radio_secondary)
+                            "Neighbor" -> stringResource(R.string.radio_neighbor)
+                            else -> cell.connection
+                        }
+                    Text(
+                        if (cell.connectionInferred)
+                            stringResource(R.string.radio_connection_inferred, connection)
+                        else connection,
                         style = MaterialTheme.typography.labelMedium,
                         color =
                             when (cell.connection) {
@@ -1431,16 +1564,16 @@ private fun RadioCellCard(index: Int, cell: RadioCellObservation) {
                 }
                 cell.sourceTimestamp?.let {
                     Text(
-                        "TS $it",
+                        stringResource(R.string.radio_timestamp, it),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            RadioFieldGroup("ネットワーク", cell.network)
-            RadioFieldGroup("周波数", cell.band)
-            RadioFieldGroup("セル識別", cell.identity)
-            RadioFieldGroup("信号", cell.signal)
+            RadioFieldGroup(stringResource(R.string.radio_network), cell.network)
+            RadioFieldGroup(stringResource(R.string.radio_frequency), cell.band)
+            RadioFieldGroup(stringResource(R.string.radio_identity), cell.identity)
+            RadioFieldGroup(stringResource(R.string.radio_signal), cell.signal)
         }
     }
 }
@@ -1454,7 +1587,9 @@ private fun RadioFieldGroup(title: String, fields: List<RadioField>) {
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
     )
-    fields.forEach { field -> RadioDetailRow(field.label, field.value) }
+    fields.forEach { field ->
+        RadioDetailRow(field.labelRes?.let { stringResource(it) } ?: field.label, field.value)
+    }
 }
 
 @Composable
@@ -1553,7 +1688,7 @@ private fun SettingsPageScreen(
                     SettingsPage.HOME -> {
                         item {
                             Text(
-                                "設定",
+                                stringResource(R.string.tab_settings),
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -1584,20 +1719,28 @@ private fun SettingsPageScreen(
                             }
                         }
                         item {
-                            SettingsCategory(R.drawable.ic_cell_tower, "通信品質", "電波・速度・遅延・切替感度") {
+                            SettingsCategory(
+                                R.drawable.ic_cell_tower,
+                                stringResource(R.string.settings_quality),
+                                stringResource(R.string.settings_quality_summary),
+                            ) {
                                 page = SettingsPage.QUALITY
                             }
                         }
                         item {
-                            SettingsCategory(R.drawable.ic_wifi, "Wi-Fi接続時", "切替停止と既定SIMへの復帰") {
+                            SettingsCategory(
+                                R.drawable.ic_wifi,
+                                stringResource(R.string.settings_wifi),
+                                stringResource(R.string.settings_wifi_summary),
+                            ) {
                                 page = SettingsPage.WIFI
                             }
                         }
                         item {
                             SettingsCategory(
                                 R.drawable.ic_data_usage,
-                                "データプラン",
-                                "SIM別容量・期間・povoトッピング",
+                                stringResource(R.string.settings_plans),
+                                stringResource(R.string.settings_plans_summary),
                             ) {
                                 page = SettingsPage.DATA_PLANS
                             }
@@ -1605,14 +1748,18 @@ private fun SettingsPageScreen(
                         item {
                             SettingsCategory(
                                 R.drawable.ic_data_usage,
-                                "診断ログ",
-                                "無線・判定・切替履歴の表示とZIP保存",
+                                stringResource(R.string.settings_logs),
+                                stringResource(R.string.settings_logs_summary),
                             ) {
                                 page = SettingsPage.LOGS
                             }
                         }
                         item {
-                            SettingsCategory(R.drawable.ic_bolt, "バッテリー最適化", "バックグラウンド監視の制限を確認") {
+                            SettingsCategory(
+                                R.drawable.ic_bolt,
+                                stringResource(R.string.settings_battery),
+                                stringResource(R.string.settings_battery_summary),
+                            ) {
                                 context.startActivity(
                                     Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
                                 )
@@ -1632,7 +1779,11 @@ private fun SettingsPageScreen(
                         }
                     }
                     SettingsPage.WIFI -> {
-                        item { SettingsPageHeader("Wi-Fi接続時") { page = SettingsPage.HOME } }
+                        item {
+                            SettingsPageHeader(stringResource(R.string.settings_wifi)) {
+                                page = SettingsPage.HOME
+                            }
+                        }
                         item {
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
@@ -1646,9 +1797,12 @@ private fun SettingsPageScreen(
                                         Icon(painterResource(R.drawable.ic_wifi), null)
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text("指定した既定SIMへ戻す", fontWeight = FontWeight.Bold)
                                             Text(
-                                                "モバイル通信の自動切替は常に停止します",
+                                                stringResource(R.string.wifi_restore),
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                stringResource(R.string.wifi_pause_detail),
                                                 style = MaterialTheme.typography.bodySmall,
                                             )
                                         }
@@ -1672,7 +1826,7 @@ private fun SettingsPageScreen(
                                                 enabled = lines.isNotEmpty(),
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
-                                                Text("現在の既定SIMを復帰先にセット")
+                                                Text(stringResource(R.string.wifi_use_current))
                                             }
                                             WifiRoleSetting(
                                                 SimRole.DATA,
@@ -1705,11 +1859,15 @@ private fun SettingsPageScreen(
                         }
                     }
                     SettingsPage.QUALITY -> {
-                        item { SettingsPageHeader("通信品質") { page = SettingsPage.HOME } }
+                        item {
+                            SettingsPageHeader(stringResource(R.string.settings_quality)) {
+                                page = SettingsPage.HOME
+                            }
+                        }
                         item {
                             SettingSlider(
-                                "監視間隔",
-                                { "$it 秒" },
+                                stringResource(R.string.monitor_interval),
+                                { stringResource(R.string.unit_seconds, it) },
                                 config.intervalSeconds.toFloat(),
                                 15f..120f,
                                 7,
@@ -1719,8 +1877,8 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingSlider(
-                                "遅延しきい値",
-                                { "$it ms" },
+                                stringResource(R.string.latency_threshold),
+                                { stringResource(R.string.unit_ms, it) },
                                 config.latencyThresholdMs.toFloat(),
                                 300f..3000f,
                                 8,
@@ -1730,8 +1888,8 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingSlider(
-                                "目標速度",
-                                { "${it / 1000f} Mbps" },
+                                stringResource(R.string.target_speed),
+                                { stringResource(R.string.unit_mbps, it / 1000.0) },
                                 config.speedThresholdKbps.toFloat(),
                                 500f..20000f,
                                 38,
@@ -1741,8 +1899,8 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingSlider(
-                                "弱電波の基準",
-                                { "$it dBm" },
+                                stringResource(R.string.weak_signal_threshold),
+                                { stringResource(R.string.unit_dbm, it) },
                                 config.weakSignalDbm.toFloat(),
                                 -125f..-95f,
                                 29,
@@ -1752,8 +1910,8 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingSlider(
-                                "連続低品質",
-                                { "$it 回" },
+                                stringResource(R.string.consecutive_failures),
+                                { stringResource(R.string.unit_count, it) },
                                 config.consecutiveFailures.toFloat(),
                                 2f..5f,
                                 2,
@@ -1763,8 +1921,8 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingSlider(
-                                "切替後クールダウン",
-                                { "$it 分" },
+                                stringResource(R.string.cooldown),
+                                { stringResource(R.string.unit_minutes, it) },
                                 config.cooldownMinutes.toFloat(),
                                 1f..30f,
                                 28,
@@ -1778,7 +1936,7 @@ private fun SettingsPageScreen(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
                                 Text(
-                                    "電波・遅延・実効速度を合算し、弱電波時は3秒間隔で再確認します。短い疎通成功1回だけでは悪化履歴を消しません。",
+                                    stringResource(R.string.quality_explanation),
                                     Modifier.padding(14.dp),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1787,7 +1945,11 @@ private fun SettingsPageScreen(
                         }
                     }
                     SettingsPage.DATA_PLANS -> {
-                        item { SettingsPageHeader("データプラン") { page = SettingsPage.HOME } }
+                        item {
+                            SettingsPageHeader(stringResource(R.string.settings_plans)) {
+                                page = SettingsPage.HOME
+                            }
+                        }
                         item {
                             DataPlanSettings(
                                 lines = lines,
@@ -1853,7 +2015,9 @@ private fun SettingsPageHeader(title: String, onBack: () -> Unit) {
         Modifier.fillMaxWidth().padding(bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "設定へ戻る") }
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back_to_settings))
+        }
         Spacer(Modifier.width(4.dp))
         Text(
             title,
@@ -1918,7 +2082,10 @@ private fun DataPlanSettings(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (lines.isEmpty()) {
-            Text("有効なSIMを検出すると設定できます", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                stringResource(R.string.plan_requires_sim),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         lines.forEach { line ->
             val plan =
@@ -1931,7 +2098,10 @@ private fun DataPlanSettings(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(line.title, fontWeight = FontWeight.Bold)
-                            Text("残量を切替判断に使う", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                stringResource(R.string.plan_use_balance),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         Switch(plan.enabled, { update(plan.copy(enabled = it)) })
                     }
@@ -1946,13 +2116,17 @@ private fun DataPlanSettings(
                                                 plan.copy(type = type, manualRemainingBytes = null),
                                             )
                                         },
-                                        label = { Text(type.label) },
+                                        label = { Text(stringResource(type.labelRes)) },
                                     )
                                 }
                             }
                             when (plan.type) {
                                 DataPlanType.MONTHLY -> {
-                                    CapacitySlider("月間容量", plan.capacityBytes, 200L * GB) {
+                                    CapacitySlider(
+                                        stringResource(R.string.plan_monthly_limit),
+                                        plan.capacityBytes,
+                                        200L * GB,
+                                    ) {
                                         update(
                                             plan.copy(
                                                 capacityBytes = it,
@@ -1961,8 +2135,8 @@ private fun DataPlanSettings(
                                         )
                                     }
                                     SettingSlider(
-                                        "開始日",
-                                        { "毎月 $it 日開始" },
+                                        stringResource(R.string.plan_billing_day),
+                                        { stringResource(R.string.plan_billing_day_value, it) },
                                         plan.billingDay.toFloat(),
                                         1f..31f,
                                         29,
@@ -1971,7 +2145,11 @@ private fun DataPlanSettings(
                                     }
                                 }
                                 DataPlanType.FIXED -> {
-                                    CapacitySlider("容量", plan.capacityBytes, 300L * GB) {
+                                    CapacitySlider(
+                                        stringResource(R.string.plan_capacity),
+                                        plan.capacityBytes,
+                                        300L * GB,
+                                    ) {
                                         update(
                                             plan.copy(
                                                 capacityBytes = it,
@@ -1981,7 +2159,7 @@ private fun DataPlanSettings(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         PlanDateButton(
-                                            "開始",
+                                            stringResource(R.string.plan_start),
                                             plan.startEpochDay,
                                             Modifier.weight(1f),
                                         ) {
@@ -1993,7 +2171,7 @@ private fun DataPlanSettings(
                                             )
                                         }
                                         PlanDateButton(
-                                            "終了",
+                                            stringResource(R.string.plan_end),
                                             plan.endEpochDay,
                                             Modifier.weight(1f),
                                         ) {
@@ -2042,7 +2220,7 @@ private fun DataPlanSettings(
                                             val next =
                                                 DataAllowance(
                                                     id = System.currentTimeMillis(),
-                                                    name = "トッピング ${plan.allowances.size + 1}",
+                                                    name = "",
                                                     capacityBytes = 3L * GB,
                                                     startEpochDay = today.toEpochDay(),
                                                     endEpochDay = today.plusDays(30).toEpochDay(),
@@ -2053,11 +2231,11 @@ private fun DataPlanSettings(
                                     ) {
                                         Icon(Icons.Rounded.Add, null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("データトッピングを追加")
+                                        Text(stringResource(R.string.plan_add_top_up))
                                     }
                                     if (plan.allowances.isEmpty()) {
                                         Text(
-                                            "有効期間と容量を持つトッピングを追加してください",
+                                            stringResource(R.string.plan_add_top_up_detail),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                     }
@@ -2073,9 +2251,12 @@ private fun DataPlanSettings(
                             if (totalCapacity > 0) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("残量を手動指定", fontWeight = FontWeight.Medium)
                                         Text(
-                                            "事業者アプリの表示を優先",
+                                            stringResource(R.string.plan_manual_remaining),
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            stringResource(R.string.plan_manual_detail),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                     }
@@ -2093,7 +2274,7 @@ private fun DataPlanSettings(
                                 }
                                 AnimatedVisibility(plan.manualRemainingBytes != null) {
                                     CapacitySlider(
-                                        "現在の残量",
+                                        stringResource(R.string.plan_remaining),
                                         plan.manualRemainingBytes ?: totalCapacity,
                                         totalCapacity,
                                     ) {
@@ -2112,7 +2293,7 @@ private fun DataPlanSettings(
             }
         }
         Text(
-            "通信不能・圏外からの復旧を最優先します。両回線が良好な場合だけ、残量率が15ポイント以上かつ500MB以上多い回線を優先します。",
+            stringResource(R.string.plan_policy),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -2133,20 +2314,36 @@ private fun FlexibleAllowanceEditor(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    allowance.name.ifBlank { "トッピング ${index + 1}" },
+                    allowance.name.ifBlank {
+                        stringResource(R.string.data_allowance_default_name, index + 1)
+                    },
                     Modifier.weight(1f),
                     fontWeight = FontWeight.Bold,
                 )
-                IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, "削除") }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete))
+                }
             }
-            CapacitySlider("容量", allowance.capacityBytes, 300L * GB) {
+            CapacitySlider(
+                stringResource(R.string.plan_capacity),
+                allowance.capacityBytes,
+                300L * GB,
+            ) {
                 onChange(allowance.copy(capacityBytes = it))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlanDateButton("開始", allowance.startEpochDay, Modifier.weight(1f)) {
+                PlanDateButton(
+                    stringResource(R.string.plan_start),
+                    allowance.startEpochDay,
+                    Modifier.weight(1f),
+                ) {
                     onChange(allowance.copy(startEpochDay = it.coerceAtMost(allowance.endEpochDay)))
                 }
-                PlanDateButton("終了", allowance.endEpochDay, Modifier.weight(1f)) {
+                PlanDateButton(
+                    stringResource(R.string.plan_end),
+                    allowance.endEpochDay,
+                    Modifier.weight(1f),
+                ) {
                     onChange(
                         allowance.copy(endEpochDay = it.coerceAtLeast(allowance.startEpochDay)),
                     )
@@ -2161,7 +2358,7 @@ private fun CapacitySlider(label: String, bytes: Long, maxBytes: Long, onValue: 
     val maximum = capacitySteps(maxBytes).coerceAtLeast(1)
     SettingSlider(
         label,
-        { "${formatGb(it * CAPACITY_STEP_BYTES)} GB" },
+        { stringResource(R.string.unit_gb, it * CAPACITY_STEP_BYTES.toDouble() / GB) },
         capacitySteps(bytes).toFloat(),
         0f..maximum.toFloat(),
         maximum - 1,
@@ -2202,12 +2399,18 @@ private fun PlanDateButton(
     ) {
         Icon(painterResource(R.drawable.ic_calendar_month), null, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("$label $date")
+        Text(
+            stringResource(
+                R.string.plan_date,
+                label,
+                date.format(
+                    DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+                        .withLocale(LocalConfiguration.current.locales[0]),
+                ),
+            ),
+        )
     }
 }
-
-private fun formatGb(bytes: Long): String =
-    String.format(java.util.Locale.JAPAN, "%.1f", bytes.toDouble() / GB)
 
 @Composable
 private fun WifiRoleSetting(
@@ -2220,14 +2423,18 @@ private fun WifiRoleSetting(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${role.label}を戻す", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            Text(
+                stringResource(R.string.wifi_restore_role, stringResource(role.labelRes)),
+                Modifier.weight(1f),
+                fontWeight = FontWeight.Medium,
+            )
             Switch(enabled, onEnabled)
         }
         AnimatedVisibility(enabled) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (lines.isEmpty()) {
                     Text(
-                        "有効なSIMがありません",
+                        stringResource(R.string.no_active_sim),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -2245,7 +2452,8 @@ private fun WifiRoleSetting(
                     }
                     if (selectedSubId !in lines.map { it.subId }) {
                         Text(
-                            if (selectedSubId < 0) "復帰先を選択してください" else "設定したSIMは現在ありません",
+                            if (selectedSubId < 0) stringResource(R.string.wifi_select_target)
+                            else stringResource(R.string.wifi_target_missing),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -2259,7 +2467,7 @@ private fun WifiRoleSetting(
 @Composable
 private fun SettingSlider(
     label: String,
-    valueText: (Int) -> String,
+    valueText: @Composable (Int) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,

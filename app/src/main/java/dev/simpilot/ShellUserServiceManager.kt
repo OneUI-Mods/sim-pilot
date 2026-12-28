@@ -64,6 +64,14 @@ object ShellUserServiceManager {
     }
 }
 
+internal class UserServiceConnectionException(val reason: Reason) :
+    IllegalStateException(reason.description) {
+    enum class Reason(val description: String) {
+        CONNECTION_FAILED("Could not connect to Shizuku UserService"),
+        TIMEOUT("Timed out starting Shizuku UserService"),
+    }
+}
+
 /** 同じ接続試行の待機者だけで結果を共有し、過去の世代から届いた通知を無視する。 */
 internal class UserServiceConnector<T : Any, C : Any>(
     private val timeoutMs: Long,
@@ -127,10 +135,11 @@ internal class UserServiceConnector<T : Any, C : Any>(
         return synchronized(lock) {
             val resolved =
                 if (connectedGeneration == pending.generation) liveServiceLocked() else null
-            checkNotNull(resolved) {
-                if (completed) "Shizuku UserServiceへ接続できません"
-                else "Shizuku UserServiceの起動がタイムアウトしました"
-            }
+            resolved
+                ?: throw UserServiceConnectionException(
+                    if (completed) UserServiceConnectionException.Reason.CONNECTION_FAILED
+                    else UserServiceConnectionException.Reason.TIMEOUT,
+                )
         }
     }
 

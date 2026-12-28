@@ -1,10 +1,22 @@
 package dev.simpilot
 
+sealed interface RadioReason : QualityReason {
+    data object NoPrimaryCell : RadioReason
+
+    data class Technology(val name: String) : RadioReason
+
+    data class Bandwidth(val khz: Int) : RadioReason
+
+    data class Cqi(val value: Int) : RadioReason
+
+    data class ServingCellChanges(val count: Int) : RadioReason
+}
+
 data class RadioIntelligenceAssessment(
     val penalty: Int,
     val capacityScore: Int,
     val confidence: Int,
-    val reasons: List<String>,
+    val reasons: List<RadioReason>,
     val recentServingCellChanges: Int,
 ) {
     val poor: Boolean
@@ -21,11 +33,11 @@ object RadioIntelligence {
             return RadioIntelligenceAssessment(0, 0, 0, emptyList(), recentServingCellChanges)
 
         var penalty = 0
-        val reasons = mutableListOf<String>()
+        val reasons = mutableListOf<RadioReason>()
 
         if (!radio.primaryConnected || radio.servingCellCount == 0) {
             penalty += 12
-            reasons += "Primaryセル未確認"
+            reasons += RadioReason.NoPrimaryCell
         }
 
         val technologyPenalty =
@@ -37,7 +49,7 @@ object RadioIntelligence {
             }
         if (technologyPenalty > 0) {
             penalty += technologyPenalty
-            reasons += "通信方式 ${radio.technology}"
+            reasons += RadioReason.Technology(radio.technology)
         }
 
         val bandwidthKhz = radio.bandwidthKhz
@@ -50,7 +62,7 @@ object RadioIntelligence {
             }
         if (bandwidthPenalty > 0) {
             penalty += bandwidthPenalty
-            reasons += "帯域幅 ${bandwidthKhz!! / 1_000.0}MHz"
+            reasons += RadioReason.Bandwidth(checkNotNull(bandwidthKhz))
         }
 
         val cqiPenalty =
@@ -63,7 +75,7 @@ object RadioIntelligence {
             }
         if (cqiPenalty > 0) {
             penalty += cqiPenalty
-            reasons += "CQI ${radio.cqi}"
+            reasons += RadioReason.Cqi(checkNotNull(radio.cqi))
         }
 
         val mobilityPenalty =
@@ -74,7 +86,7 @@ object RadioIntelligence {
             }
         if (mobilityPenalty > 0) {
             penalty += mobilityPenalty
-            reasons += "Servingセル変化 ${recentServingCellChanges}回/2分"
+            reasons += RadioReason.ServingCellChanges(recentServingCellChanges)
         }
 
         val technologyCapacity =

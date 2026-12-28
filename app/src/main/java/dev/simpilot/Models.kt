@@ -1,18 +1,19 @@
 package dev.simpilot
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class SimRole(val label: String) {
-    DATA("データ"),
-    VOICE("通話"),
-    SMS("メッセージ"),
+enum class SimRole(@StringRes val labelRes: Int) {
+    DATA(R.string.role_data),
+    VOICE(R.string.role_voice),
+    SMS(R.string.role_sms),
 }
 
 data class SwitchBackendInfo(
     val id: String,
-    val label: String,
+    val manufacturer: String,
     val supportedRoles: Set<SimRole>,
     val raw: String,
 ) {
@@ -33,9 +34,6 @@ data class SimLine(
 ) {
     val title: String
         get() = displayName.ifBlank { carrierName.ifBlank { "SIM ${slotIndex + 1}" } }
-
-    val subtitle: String
-        get() = "SIM ${slotIndex + 1} · ${carrierName.ifBlank { "回線" }}"
 }
 
 data class RadioMetrics(
@@ -139,6 +137,7 @@ data class RadioField(
     val key: String,
     val label: String,
     val value: String,
+    @StringRes val labelRes: Int? = null,
 )
 
 data class MonitorConfig(
@@ -169,11 +168,11 @@ data class AppSnapshot(
     val smsSubId: Int = -1,
     val shizukuReady: Boolean = false,
     val shizukuGranted: Boolean = false,
-    val switchBackend: String = "切替方式を確認中",
+    val switchBackend: String = "",
     val backendChecked: Boolean = false,
     val supportedRoles: Set<SimRole> = emptySet(),
     val monitorRunning: Boolean = false,
-    val status: String = "初期化中",
+    val status: String = "",
     val lastLatencyMs: Long? = null,
     val lastSpeedKbps: Long? = null,
     val badSamples: Int = 0,

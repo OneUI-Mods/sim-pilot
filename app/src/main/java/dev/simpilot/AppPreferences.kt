@@ -113,7 +113,7 @@ class AppPreferences private constructor(private val source: Context) {
                         add(
                             DataAllowance(
                                 id = allowance.getLong("id"),
-                                name = allowance.optString("name", "データ容量"),
+                                name = allowance.optString("name", ""),
                                 capacityBytes = allowance.getLong("capacityBytes"),
                                 startEpochDay = allowance.getLong("startEpochDay"),
                                 endEpochDay = allowance.getLong("endEpochDay"),

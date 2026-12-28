@@ -177,9 +177,10 @@ class SignalStrengthRadioFallbackTest {
         val assessment = AutoSwitchDecider.assess(sample, MonitorConfig())
         assertEquals(36, assessment.score)
         assertEquals(QualityVerdict.DEGRADED, assessment.verdict)
-        listOf("RSRQ", "SINR", "CQI").forEach { metric ->
-            assertTrue(assessment.reasons.any { metric in it })
-        }
+        assertEquals(
+            listOf(QualityReason.Rsrq(-19.0), QualityReason.Sinr(0.0), RadioReason.Cqi(3)),
+            assessment.reasons,
+        )
     }
 
     @Test

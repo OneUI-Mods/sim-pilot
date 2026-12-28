@@ -47,7 +47,7 @@ class SwitchAudit(private val context: Context) {
                         DiagnosticLog.info(
                             context,
                             "default_baseline",
-                            "既定SIMの初期値を記録",
+                            context.getString(R.string.log_baseline),
                             changeFields(role, null, current, "baseline", trigger, lines),
                         )
                     }
@@ -66,8 +66,8 @@ class SwitchAudit(private val context: Context) {
                         DiagnosticLog.info(
                             context,
                             "default_changed",
-                            if (actor.startsWith("app/")) "SIM Pilotによる既定SIM変更を検出"
-                            else "外部からの既定SIM変更を検出",
+                            if (actor.startsWith("app/")) context.getString(R.string.log_app_switch)
+                            else context.getString(R.string.log_external_switch),
                             changeFields(role, previous, current, actor, trigger, lines),
                         )
                     }
@@ -90,7 +90,7 @@ class SwitchAudit(private val context: Context) {
         DiagnosticLog.info(
             context,
             "switch_requested",
-            "既定SIMの変更を要求",
+            context.getString(R.string.log_switch_requested),
             changeFields(role, from, targetSubId, "app/$origin", "request", lines),
         )
     }
@@ -109,12 +109,17 @@ class SwitchAudit(private val context: Context) {
             )
         result.exceptionOrNull()?.message?.let { fields["errorMessage"] = it }
         if (result.isSuccess) {
-            DiagnosticLog.info(context, "switch_result", "既定SIM変更コマンド成功", fields)
+            DiagnosticLog.info(
+                context,
+                "switch_result",
+                context.getString(R.string.log_switch_success),
+                fields,
+            )
         } else {
             DiagnosticLog.error(
                 context,
                 "switch_result",
-                "既定SIM変更コマンド失敗",
+                context.getString(R.string.log_switch_failed),
                 fields,
                 result.exceptionOrNull(),
             )

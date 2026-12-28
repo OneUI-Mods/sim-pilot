@@ -67,6 +67,7 @@ class BoundedProbeRunnerTest {
                 }
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
             assertTrue(result.exceptionOrNull() is TimeoutException)
+            assertEquals(200L, (result.exceptionOrNull() as ProbeTimeoutException).timeoutMs)
             assertTrue("経過時間 ${elapsedMs}ms", elapsedMs in 150L..1_500L)
             assertEquals(1, timeouts.get())
             assertTrue(interrupted.await(1, TimeUnit.SECONDS))

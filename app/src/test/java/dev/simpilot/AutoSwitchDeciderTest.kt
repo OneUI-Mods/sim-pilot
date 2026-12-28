@@ -147,8 +147,7 @@ class AutoSwitchDeciderTest {
         val result = AutoSwitchDecider.assess(sample().copy(rsrqDb = -19.0, sinrDb = 0.0), config)
         assertEquals(QualityVerdict.DEGRADED, result.verdict)
         assertEquals(24, result.score)
-        assertTrue(result.reasons.any { it.contains("RSRQ") })
-        assertTrue(result.reasons.any { it.contains("SINR") })
+        assertEquals(listOf(QualityReason.Rsrq(-19.0), QualityReason.Sinr(0.0)), result.reasons)
     }
 
     @Test
@@ -160,13 +159,13 @@ class AutoSwitchDeciderTest {
                         radioPenalty = 22,
                         radioCapacityScore = 24,
                         radioConfidence = 90,
-                        radioReasons = listOf("帯域幅 5.0MHz", "CQI 3"),
+                        radioReasons = listOf(RadioReason.Bandwidth(5_000), RadioReason.Cqi(3)),
                     ),
                 config,
             )
         assertEquals(QualityVerdict.DEGRADED, result.verdict)
         assertEquals(22, result.score)
-        assertTrue(result.reasons.any { it.contains("CQI") })
+        assertEquals(listOf(RadioReason.Bandwidth(5_000), RadioReason.Cqi(3)), result.reasons)
     }
 
     @Test
@@ -496,7 +495,7 @@ class AutoSwitchDeciderTest {
         assertEquals(QualityVerdict.BAD, result.verdict)
         assertTrue(result.connectivityFailure)
         assertTrue(result.activeDegradation)
-        assertTrue("疎通プローブ失敗" in result.reasons)
+        assertTrue(QualityReason.ConnectivityProbeFailed in result.reasons)
         assertTrue(
             AutoSwitchDecider.shouldTryQualityRecovery(
                 current = result,
@@ -520,7 +519,7 @@ class AutoSwitchDeciderTest {
         val result = AutoSwitchDecider.assess(sample, config)
         assertEquals(32, result.score)
         assertEquals(QualityVerdict.DEGRADED, result.verdict)
-        assertEquals(listOf("遅延プローブ失敗"), result.reasons)
+        assertEquals(listOf(QualityReason.LatencyProbeFailed), result.reasons)
         assertTrue(result.activeDegradation)
         assertFalse(result.connectivityFailure)
     }

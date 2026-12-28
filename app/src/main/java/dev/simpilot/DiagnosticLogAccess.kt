@@ -1,6 +1,7 @@
 package dev.simpilot
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import java.io.ByteArrayOutputStream
@@ -41,7 +42,10 @@ object DiagnosticLogAccess {
         retryLogRead {
             val files = files(context)
             val current = files.firstOrNull { it.name == CURRENT_FILE }
-            val entries = current?.let { readRecent(it, maxEntries, ::parseEntry) }.orEmpty()
+            val entries =
+                current
+                    ?.let { readRecent(it, maxEntries) { raw -> parseEntry(context, raw) } }
+                    .orEmpty()
             DiagnosticLogSnapshot(entries, files.size, files.sumOf(File::length))
         }
 
@@ -49,22 +53,25 @@ object DiagnosticLogAccess {
         val files = files(context)
         var exportedBytes = 0L
         context.contentResolver.openOutputStream(uri, "w").use { rawOutput ->
-            checkNotNull(rawOutput) { "保存先を開けませんでした" }
+            checkNotNull(rawOutput) { context.getString(R.string.logs_open_error) }
             ZipOutputStream(rawOutput.buffered()).use { zip ->
                 zip.putNextEntry(ZipEntry("SIM-Pilot-diagnostics/README.txt"))
                 zip.write(
                     buildString {
-                        appendLine("SIM Pilot diagnostics")
+                        appendLine(context.getString(R.string.logs_archive))
                         appendLine(
-                            "Exported: ${OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)}",
+                            context.getString(
+                                R.string.logs_exported_at,
+                                OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+                            ),
                         )
-                        appendLine("App: ${BuildConfig.VERSION_NAME}")
-                        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-                        appendLine("Android: ${Build.VERSION.RELEASE}")
-                        appendLine("Files: ${files.size}")
+                        appendLine(context.getString(R.string.logs_app, BuildConfig.VERSION_NAME))
                         appendLine(
-                            "Cell identity fields may reveal an approximate location. Handle this archive carefully.",
+                            context.getString(R.string.logs_model, Build.MANUFACTURER, Build.MODEL),
                         )
+                        appendLine(context.getString(R.string.logs_android, Build.VERSION.RELEASE))
+                        appendLine(context.getString(R.string.logs_files, files.size))
+                        appendLine(context.getString(R.string.logs_privacy))
                     }
                         .toByteArray(),
                 )
@@ -129,7 +136,7 @@ object DiagnosticLogAccess {
         }
     }
 
-    private fun parseEntry(raw: String): DiagnosticLogEntry? = runCatching {
+    private fun parseEntry(context: Context, raw: String): DiagnosticLogEntry? = runCatching {
         val root = JSONObject(raw)
         val timestamp = root.optString("timestamp")
         val event = root.optString("event", "unknown")
@@ -140,40 +147,80 @@ object DiagnosticLogAccess {
             level = root.optString("level", "INFO"),
             event = event,
             message = root.optString("message"),
-            summary = summary(fields),
+            summary = summary(context, fields),
             raw = raw,
         )
     }
         .getOrNull()
 
-    private fun summary(fields: JSONObject): String {
+    private fun summary(context: Context, fields: JSONObject): String {
         val radio = fields.optJSONObject("radioDetails")
         val parts = buildList {
-            addValue("SIM", fields.value("name"))
-            addValue("subId", fields.value("subId"))
-            addValue("方式", radio?.value("technology") ?: fields.value("radioTechnology"))
+            addValue(context.getString(R.string.summary_sim), fields.value("name"))
+            addValue(context.getString(R.string.summary_subscription), fields.value("subId"))
             addValue(
-                "dBm",
+                context.getString(R.string.summary_technology),
+                radio?.value("technology") ?: fields.value("radioTechnology"),
+            )
+            addValue(
+                context.getString(R.string.summary_dbm),
                 radio?.value("referenceDbm")
                     ?: fields.value("dbm")
                     ?: fields.value("radioReferenceDbm"),
             )
             addValue(
-                "RSRQ",
+                context.getString(R.string.summary_rsrq),
                 radio?.value("rsrqDb") ?: fields.value("rsrqDb") ?: fields.value("radioRsrqDb"),
             )
             addValue(
-                "SINR",
+                context.getString(R.string.summary_sinr),
                 radio?.value("sinrDb") ?: fields.value("sinrDb") ?: fields.value("radioSinrDb"),
             )
-            addValue("CQI", radio?.value("cqi") ?: fields.value("radioCqi"))
-            addValue("帯域kHz", radio?.value("bandwidthKhz") ?: fields.value("radioBandwidthKhz"))
-            addValue("セル", radio?.optJSONArray("cells")?.length())
-            addValue("遅延ms", fields.value("latencyMs"))
-            addValue("速度kbps", fields.value("speedKbps"))
-            addValue("スコア", fields.value("score"))
-            addValue("判定", fields.value("verdict") ?: fields.value("decision"))
-            addValue("理由", fields.value("reason"))
+            addValue(
+                context.getString(R.string.summary_cqi),
+                radio?.value("cqi") ?: fields.value("radioCqi"),
+            )
+            addValue(
+                context.getString(R.string.radio_bandwidth),
+                radio?.value("bandwidthKhz") ?: fields.value("radioBandwidthKhz"),
+            )
+            addValue(
+                context.getString(R.string.summary_cells),
+                radio?.optJSONArray("cells")?.length(),
+            )
+            addValue(context.getString(R.string.summary_latency), fields.value("latencyMs"))
+            addValue(context.getString(R.string.summary_speed), fields.value("speedKbps"))
+            addValue(
+                context.getString(R.string.summary_score),
+                fields.value("score") ?: fields.value("qualityScore"),
+            )
+            addValue(
+                context.getString(R.string.summary_verdict),
+                when (val verdict = fields.value("verdict") ?: fields.value("decision")) {
+                    "good" -> context.getString(R.string.summary_good)
+                    "degraded" -> context.getString(R.string.summary_degraded)
+                    "bad" -> context.getString(R.string.summary_bad)
+                    "inconclusive" -> context.getString(R.string.summary_inconclusive)
+                    else -> verdict
+                },
+            )
+            addValue(
+                context.getString(R.string.summary_reason),
+                when (val reason = fields.value("reason")) {
+                    "quality_recovery" -> context.getString(R.string.summary_quality_recovery)
+                    "quota_balance" -> context.getString(R.string.summary_quota_balance)
+                    "ui_opened" -> context.getString(R.string.log_activity_opened)
+                    "config_changed" -> context.getString(R.string.log_config_changed)
+                    "data_plans_changed" -> context.getString(R.string.log_plans_changed)
+                    "ui_quality_test" -> context.getString(R.string.summary_manual_test)
+                    "unspecified" -> context.getString(R.string.summary_unspecified)
+                    "system:${Intent.ACTION_BOOT_COMPLETED}",
+                    "system:${Intent.ACTION_LOCKED_BOOT_COMPLETED}",
+                    "system:${Intent.ACTION_MY_PACKAGE_REPLACED}" ->
+                        context.getString(R.string.log_system_event)
+                    else -> reason
+                },
+            )
         }
         return parts.joinToString(" · ")
     }

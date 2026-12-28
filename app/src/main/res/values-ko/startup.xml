@@ -1,0 +1,4 @@
+<resources>
+    <string name="start_on_boot">기기를 켜면 자동으로 시작</string>
+    <string name="start_on_boot_detail">기기를 켜면 회선 모니터링과 Wi-Fi 연결 시 기본 SIM으로 복귀하는 기능 중 켜 둔 기능이 다시 시작됩니다. 자동 시작을 꺼도 앱을 열면 해당 기능이 다시 시작됩니다.</string>
+</resources>

@@ -82,7 +82,12 @@ class MonitorService : Service() {
                 )
             },
             reportFailure = { error ->
-                DiagnosticLog.error(this, "comparison_error", "一時切替または復帰の処理に失敗", error = error)
+                DiagnosticLog.error(
+                    this,
+                    "comparison_error",
+                    getString(R.string.log_comparison_error),
+                    error = error,
+                )
             },
         )
     }
@@ -194,7 +199,7 @@ class MonitorService : Service() {
                 DiagnosticLog.info(
                     this@MonitorService,
                     "subscription_event",
-                    "既定SIM変更通知を受信",
+                    getString(R.string.log_subscription_event),
                     mapOf("action" to intent?.action),
                 )
                 requestRealtimeCheck("default_subscription", 150)
@@ -212,7 +217,7 @@ class MonitorService : Service() {
                 DiagnosticLog.info(
                     this@MonitorService,
                     "unlock_event",
-                    "ロック解除イベントを受信",
+                    getString(R.string.log_unlock),
                     mapOf(
                         "action" to action,
                         "userUnlocked" to unlocked,
@@ -234,15 +239,25 @@ class MonitorService : Service() {
                         rerunRequested.set(false)
                         badSamples = 0
                         sims.pause()
-                        AppState.update { it.copy(status = "スリープ中 · 監視を一時停止", badSamples = 0) }
-                        DiagnosticLog.info(this@MonitorService, "sleep_paused", "スリープ中は監視を一時停止")
+                        AppState.update {
+                            it.copy(status = getString(R.string.monitor_sleeping), badSamples = 0)
+                        }
+                        DiagnosticLog.info(
+                            this@MonitorService,
+                            "sleep_paused",
+                            getString(R.string.log_sleep_paused),
+                        )
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         if (!powerManager.isInteractive) return
                         lastHealthyProbeAtElapsed = 0L
                         lastWakeAtElapsed.set(SystemClock.elapsedRealtime())
                         sims.resume()
-                        DiagnosticLog.info(this@MonitorService, "sleep_resumed", "画面復帰で監視を再開")
+                        DiagnosticLog.info(
+                            this@MonitorService,
+                            "sleep_resumed",
+                            getString(R.string.log_sleep_resumed),
+                        )
                         scheduleNext(0)
                     }
                 }
@@ -250,7 +265,7 @@ class MonitorService : Service() {
         }
     private val shizukuReceivedListener = Shizuku.OnBinderReceivedListener {
         backendInfo = null
-        DiagnosticLog.info(this, "shizuku_available", "Shizukuが利用可能になりました")
+        DiagnosticLog.info(this, "shizuku_available", getString(R.string.log_shizuku_available))
         scheduleNext(0, forceDeepProbe = true)
     }
     private val shizukuDeadListener = Shizuku.OnBinderDeadListener {
@@ -258,12 +273,12 @@ class MonitorService : Service() {
         backendInfo = null
         AppState.update {
             it.copy(
-                switchBackend = "Shizukuの起動待ち",
+                switchBackend = getString(R.string.shizuku_waiting),
                 backendChecked = false,
                 supportedRoles = emptySet(),
             )
         }
-        DiagnosticLog.warn(this, "shizuku_unavailable", "Shizukuとの接続が失われました")
+        DiagnosticLog.warn(this, "shizuku_unavailable", getString(R.string.log_shizuku_lost))
         scheduleNext(0)
     }
     private val defaultSettingsObserver =
@@ -273,7 +288,7 @@ class MonitorService : Service() {
                 DiagnosticLog.info(
                     this@MonitorService,
                     "subscription_event",
-                    "One UIの既定SIM設定変更を検出",
+                    getString(R.string.log_one_ui_change),
                     mapOf("source" to "settings_observer", "key" to uri?.lastPathSegment),
                 )
                 requestRealtimeCheck("default_setting", 150)
@@ -303,7 +318,12 @@ class MonitorService : Service() {
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
             .onSuccess { networkCallbackRegistered = true }
             .onFailure {
-                DiagnosticLog.warn(this, "network_callback_failed", "ネットワーク監視の登録に失敗", error = it)
+                DiagnosticLog.warn(
+                    this,
+                    "network_callback_failed",
+                    getString(R.string.log_network_callback_failed),
+                    error = it,
+                )
             }
         runCatching {
             val request =
@@ -318,7 +338,7 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "cellular_network_callback_failed",
-                    "モバイル回線監視の登録に失敗",
+                    getString(R.string.log_mobile_callback_failed),
                     error = it,
                 )
             }
@@ -333,12 +353,12 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "subscription_listener_failed",
-                    "SIM構成監視の登録に失敗",
+                    getString(R.string.log_sim_listener_failed),
                     error = it,
                 )
             }
         createNotificationChannel()
-        startAsForeground("準備中")
+        startAsForeground(getString(R.string.monitor_preparing))
         // 消灯中でも、前回の終了時に完了できなかった復帰を最初に照合する。
         if (prefs.pendingTransaction() != null) worker.execute { recoverPendingSwitch() }
         ContextCompat.registerReceiver(
@@ -386,7 +406,7 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "settings_observer_failed",
-                    "One UIの既定SIM設定監視を登録できませんでした",
+                    getString(R.string.log_settings_observer_failed),
                     error = it,
                 )
             }
@@ -394,7 +414,7 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "service_created",
-            "監視サービスを作成",
+            getString(R.string.log_service_created),
             mapOf(
                 "userUnlocked" to getSystemService(UserManager::class.java).isUserUnlocked,
                 "interactive" to powerManager.isInteractive,
@@ -405,7 +425,9 @@ class MonitorService : Service() {
         AppState.update {
             it.copy(
                 monitorRunning = true,
-                status = if (powerManager.isInteractive) "モニターを準備中" else "スリープ中 · 監視を一時停止",
+                status =
+                    if (powerManager.isInteractive) getString(R.string.monitor_starting)
+                    else getString(R.string.monitor_sleeping),
             )
         }
     }
@@ -415,7 +437,7 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "service_started",
-            "監視サービスの開始要求を受信",
+            getString(R.string.log_service_started),
             mapOf(
                 "reason" to intent?.getStringExtra(EXTRA_START_REASON),
                 "action" to intent?.action,
@@ -468,7 +490,11 @@ class MonitorService : Service() {
         if (prefs.pendingTransaction() != null) {
             try {
                 if (!worker.awaitTermination(DESTROY_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                    DiagnosticLog.warn(this, "recovery_pending", "復帰処理をバックグラウンドで継続")
+                    DiagnosticLog.warn(
+                        this,
+                        "recovery_pending",
+                        getString(R.string.log_recovery_pending),
+                    )
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -476,8 +502,10 @@ class MonitorService : Service() {
         }
         usageWorker.shutdownNow()
         radioWorker.shutdownNow()
-        DiagnosticLog.info(this, "service_destroyed", "監視サービスを終了")
-        AppState.update { it.copy(monitorRunning = false, status = "停止中") }
+        DiagnosticLog.info(this, "service_destroyed", getString(R.string.log_service_destroyed))
+        AppState.update {
+            it.copy(monitorRunning = false, status = getString(R.string.monitor_stopped))
+        }
         super.onDestroy()
     }
 
@@ -505,7 +533,7 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "realtime_trigger",
-                "リアルタイム再評価を予約",
+                getString(R.string.log_realtime_trigger),
                 mapOf(
                     "trigger" to trigger,
                     "delayMs" to effectiveDelay,
@@ -550,9 +578,14 @@ class MonitorService : Service() {
                 val force = forceDeepProbeRequested.getAndSet(false)
                 runCatching { runCycle(force) }
                     .onFailure {
-                        DiagnosticLog.error(this, "cycle_failed", "監視周期で予期しないエラー", error = it)
+                        DiagnosticLog.error(
+                            this,
+                            "cycle_failed",
+                            getString(R.string.log_cycle_failed),
+                            error = it,
+                        )
                         val config = loadConfig()
-                        finishCycle("監視エラー · 次回再試行", config)
+                        finishCycle(getString(R.string.monitor_retry), config)
                     }
             } finally {
                 cycleInFlight.set(false)
@@ -577,7 +610,7 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "shizuku_listener_failed",
-                    "Shizuku監視の登録に失敗 · 次回起動イベントで再試行",
+                    getString(R.string.log_shizuku_listener_failed),
                     error = it,
                 )
             }
@@ -591,11 +624,16 @@ class MonitorService : Service() {
         if (prefs.pendingTransaction() == null) return true
         val result = temporarySwitch.recover() ?: return true
         if (result == ComparisonResult.REVERT_FAILED) {
-            DiagnosticLog.error(this, "recovery_failed", "未完了の一時切替を復帰できません")
+            DiagnosticLog.error(this, "recovery_failed", getString(R.string.log_recovery_failed))
             return false
         }
         if (result == ComparisonResult.REVERTED) markReverted()
-        DiagnosticLog.info(this, "recovery_checked", "未完了の一時切替を照合", mapOf("result" to result.name))
+        DiagnosticLog.info(
+            this,
+            "recovery_checked",
+            getString(R.string.log_recovery_checked),
+            mapOf("result" to result.name),
+        )
         return true
     }
 
@@ -607,7 +645,7 @@ class MonitorService : Service() {
         if (stopped.get()) return
         interruptedByCall = false
         if (!recoverPendingSwitch()) {
-            finishCycle("元のデータSIMへの復帰に失敗 · 再試行待ち", loadConfig())
+            finishCycle(getString(R.string.monitor_restore_failed), loadConfig())
             return
         }
         val cycleStartedAtElapsed = SystemClock.elapsedRealtime()
@@ -641,7 +679,11 @@ class MonitorService : Service() {
             if (userUnlocked) {
                 switchAudit.observe("monitor_cycle", lines)
             } else {
-                DiagnosticLog.info(this, "default_audit_deferred", "ロック解除前のため既定SIM変更の照合を保留")
+                DiagnosticLog.info(
+                    this,
+                    "default_audit_deferred",
+                    getString(R.string.log_audit_deferred),
+                )
                 emptyList()
             }
         val manualDataSwitch = observedChanges.firstOrNull {
@@ -657,7 +699,7 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "manual_switch_grace_applied",
-                "手動のデータSIM切替を検出し、反映猶予と手動優先期間を開始",
+                getString(R.string.log_manual_grace),
                 mapOf(
                     "fromSubId" to manualDataSwitch.fromSubId,
                     "toSubId" to manualDataSwitch.toSubId,
@@ -712,13 +754,13 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "cycle_started",
-                "通信品質の監視を開始",
+                getString(R.string.log_cycle_started),
                 cycleFields +
                     ("suppressedSinceLastEntry" to cycleLogDecision.suppressedSinceLastEntry),
             )
         }
         if (!sims.hasPhonePermission()) {
-            finishCycle("電話の権限を許可してください", config)
+            finishCycle(getString(R.string.monitor_grant_phone), config)
             return
         }
         Log.i(
@@ -729,28 +771,28 @@ class MonitorService : Service() {
         if (wifiActive) {
             badSamples = 0
             if (!config.wifiRestoreEnabled) {
-                finishCycle("Wi-Fi接続中 · モバイル切替停止", config, wifiStable = true)
+                finishCycle(getString(R.string.monitor_wifi_paused), config, wifiStable = true)
                 return
             }
             if (!ShizukuBridge.isReady()) {
-                finishCycle("Wi-Fi復帰を保留 · Shizukuの起動待ち", config)
+                finishCycle(getString(R.string.monitor_wifi_waiting), config)
                 return
             }
             if (!ShizukuBridge.isGranted()) {
-                finishCycle("Wi-Fi復帰を保留 · Shizuku権限が必要です", config)
+                finishCycle(getString(R.string.monitor_wifi_permission), config)
                 return
             }
             val backend =
                 resolveBackendInfo()
                     ?: run {
-                        finishCycle("Wi-Fi復帰を保留 · 端末の切替方式を確認できません", config)
+                        finishCycle(getString(R.string.monitor_wifi_backend), config)
                         return
                     }
             val call = callState()
             if (!call.allowsSwitch) {
                 finishCycle(
-                    if (call == CallState.UNKNOWN) "通話状態不明 · Wi-Fi復帰を保留"
-                    else "Wi-Fi接続中 · 通話終了後に既定SIMへ復帰",
+                    if (call == CallState.UNKNOWN) getString(R.string.monitor_wifi_call_unknown)
+                    else getString(R.string.monitor_wifi_in_call),
                     config,
                 )
                 return
@@ -762,30 +804,30 @@ class MonitorService : Service() {
         }
 
         if (!config.enabled) {
-            finishCycle("モバイル自動切替は停止中", config)
+            finishCycle(getString(R.string.monitor_auto_off), config)
             return
         }
 
         if (!ShizukuBridge.isReady()) {
-            finishCycle("自動切替を保留 · Shizukuの起動待ち", config)
+            finishCycle(getString(R.string.monitor_auto_waiting), config)
             return
         }
         if (!ShizukuBridge.isGranted()) {
-            finishCycle("自動切替を保留 · Shizuku権限が必要です", config)
+            finishCycle(getString(R.string.monitor_auto_permission), config)
             return
         }
         val backend =
             resolveBackendInfo()
                 ?: run {
-                    finishCycle("自動切替を保留 · 端末の切替方式を確認できません", config)
+                    finishCycle(getString(R.string.monitor_auto_backend), config)
                     return
                 }
         if (!backend.supports(SimRole.DATA)) {
-            finishCycle("自動切替を保留 · この端末ではデータSIM切替未対応", config)
+            finishCycle(getString(R.string.monitor_auto_unsupported), config)
             return
         }
         if (lines.size < 2) {
-            finishCycle("有効なSIMは${lines.size}回線 · 自動切替を待機", config)
+            finishCycle(getString(R.string.monitor_auto_standby, lines.size), config)
             return
         }
         requestRadioRefresh(lines, force = forceDeepProbe || wakeStartedAtElapsed != null)
@@ -796,7 +838,7 @@ class MonitorService : Service() {
             it.subId != dataSubId && AutoSwitchDecider.canUseAlternate(it)
         }
         if (current == null) {
-            finishCycle("データSIMを確認できません", config)
+            finishCycle(getString(R.string.monitor_no_data_sim), config)
             return
         }
 
@@ -810,16 +852,18 @@ class MonitorService : Service() {
             lastHealthyProbeAtElapsed = 0L
             badSamples = 0
             scheduleNext(1_000)
-            finishCycle("${current.title} · 回線切替の反映待ち", config)
+            finishCycle(getString(R.string.monitor_settling, current.title), config)
             return
         }
         if (wakeStartedAtElapsed != null) {
             val radio =
-                current.dbm?.let { "$it dBm" }
-                    ?: if (current.signalLevel >= 0) "電波 ${current.signalLevel}/4" else "電波取得中"
+                current.dbm?.let { getString(R.string.unit_dbm, it) }
+                    ?: if (current.signalLevel >= 0)
+                        getString(R.string.signal_level, current.signalLevel)
+                    else getString(R.string.monitor_signal_pending)
             AppState.update {
                 it.copy(
-                    status = "復帰直後チェック · ${current.title} · $radio",
+                    status = getString(R.string.monitor_wake_check, current.title, radio),
                     lastLatencyMs = null,
                     lastSpeedKbps = null,
                 )
@@ -827,7 +871,7 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "wake_precheck",
-                "画面復帰後の電波と疎通を即時確認",
+                getString(R.string.log_wake_check),
                 mapOf(
                     "subId" to current.subId,
                     "name" to current.title,
@@ -949,14 +993,26 @@ class MonitorService : Service() {
                 else -> 0
             }
 
-        val primaryStatus = buildString {
-            append(current.title)
-            append(" · ")
-            append(latency?.let { "${it}ms" } ?: if (latencyProbeFailed) "疎通確認失敗" else "通信未検証")
-            speed?.let { append(" · ${it}kbps") }
-            append(" · score ${assessment.score}")
-            if (assessment.needsRapidRecheck) append(" · 切替先を確認中")
+        fun qualitySummary(latencyText: String): String =
+            listOfNotNull(
+                    current.title,
+                    latencyText,
+                    speed?.let { getString(R.string.unit_kbps, it) },
+                    getString(R.string.monitor_score, assessment.score),
+                )
+                .joinToString(" · ")
+
+        val primaryStatus = buildList {
+            add(
+                qualitySummary(
+                    latency?.let { getString(R.string.unit_ms, it) }
+                        ?: if (latencyProbeFailed) getString(R.string.monitor_unreachable)
+                        else getString(R.string.monitor_unverified),
+                ),
+            )
+            if (assessment.needsRapidRecheck) add(getString(R.string.monitor_checking_candidate))
         }
+            .joinToString(" · ")
         AppState.update {
             it.copy(
                 status = primaryStatus,
@@ -1010,7 +1066,7 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "primary_quality_result",
-                "現在のデータSIMを先行判定",
+                getString(R.string.log_primary_quality),
                 primaryFields(suppressed) +
                     mapOf(
                         "cycleElapsedMs" to (primaryResultAt - cycleStartedAtElapsed),
@@ -1114,7 +1170,7 @@ class MonitorService : Service() {
             DiagnosticLog.info(
                 this,
                 "quality_result",
-                "通信品質を判定",
+                getString(R.string.log_quality),
                 primaryFields(suppressed) +
                     mapOf(
                         "serviceStateKnown" to current.serviceStateKnown,
@@ -1123,7 +1179,8 @@ class MonitorService : Service() {
                         "latencyThresholdMs" to config.latencyThresholdMs,
                         "speedThresholdKbps" to config.speedThresholdKbps,
                         "weakSignalDbm" to config.weakSignalDbm,
-                        "qualityReasons" to assessment.reasons.joinToString(", "),
+                        "qualityReasons" to
+                            assessment.reasons.joinToString(", ") { it.format(this) },
                         "requiredBadSamples" to config.consecutiveFailures,
                         "alternateSubId" to alternate?.subId,
                         "alternateName" to alternate?.title,
@@ -1199,7 +1256,13 @@ class MonitorService : Service() {
         if (shouldTrialCompare || shouldSwitchDirectly) {
             val unsupported = (config.followers() + SimRole.DATA) - backend.supportedRoles
             if (unsupported.isNotEmpty()) {
-                finishCycle("自動切替を保留 · ${unsupported.joinToString { it.label }}の切替方式が未対応", config)
+                finishCycle(
+                    getString(
+                        R.string.monitor_unsupported_roles,
+                        unsupported.joinToString { getString(it.labelRes) },
+                    ),
+                    config,
+                )
                 return
             }
         }
@@ -1247,7 +1310,7 @@ class MonitorService : Service() {
                     DiagnosticLog.info(
                         this,
                         "comparison_trial_skipped_healthy",
-                        "一時切替前の速度確認で現在SIMの健全性を確認したため比較測定を中止",
+                        getString(R.string.log_comparison_skipped),
                         mapOf(
                             "subId" to current.subId,
                             "name" to current.title,
@@ -1257,7 +1320,7 @@ class MonitorService : Service() {
                         ),
                     )
                     finishCycle(
-                        "${current.title} · 速度確認で健全(${preTrialSpeed ?: 0}kbps) · 切替不要",
+                        getString(R.string.monitor_healthy, current.title, preTrialSpeed ?: 0L),
                         config,
                         decisionKey(),
                     )
@@ -1292,13 +1355,14 @@ class MonitorService : Service() {
                     val followers =
                         recordAndFollow(alternate.subId, config, lines, "comparison_keep_follower")
                     finishCycle(
-                        "${current.title} → ${alternate.title} · 比較測定で優位${followers.status}",
+                        getString(R.string.monitor_compare_better, current.title, alternate.title) +
+                            followers.formatStatus(this),
                         config,
                     )
                 }
                 ComparisonResult.REVERT_FAILED -> {
                     controlState.cancelTrialWithoutPenalty(alternate.subId)
-                    finishCycle("元のデータSIMへの復帰に失敗 · 再試行待ち", config)
+                    finishCycle(getString(R.string.monitor_restore_failed), config)
                 }
                 ComparisonResult.REVERTED,
                 ComparisonResult.ABORTED_SETTLE_TIMEOUT -> {
@@ -1311,16 +1375,22 @@ class MonitorService : Service() {
                         settleTimeout = timedOut,
                     )
                     finishCycle(
-                        if (timedOut) "${alternate.title}の回線切替が時間切れ · 比較測定を中断"
-                        else "${current.title}を維持 · ${alternate.title}の比較結果が優位ではありません",
+                        if (timedOut) getString(R.string.monitor_compare_timeout, alternate.title)
+                        else
+                            getString(
+                                R.string.monitor_keep_current,
+                                current.title,
+                                alternate.title,
+                            ),
                         config,
                     )
                 }
                 ComparisonResult.ABORTED_ENVIRONMENTAL -> {
                     controlState.cancelTrialWithoutPenalty(alternate.subId)
                     finishCycle(
-                        if (powerManager.isInteractive) "切替操作または通信環境の変化により比較測定を中断"
-                        else "スリープ中 · 比較測定を中断して監視を一時停止",
+                        if (powerManager.isInteractive)
+                            getString(R.string.monitor_compare_interrupted)
+                        else getString(R.string.monitor_compare_sleep),
                         config,
                     )
                 }
@@ -1338,7 +1408,11 @@ class MonitorService : Service() {
                 )
             if (switched.isFailure) {
                 finishCycle(
-                    "データSIM切替を中断 · ${switched.exceptionOrNull()?.message.orEmpty()}",
+                    getString(
+                        R.string.monitor_switch_aborted,
+                        switched.exceptionOrNull()?.formatMessage(this)
+                            ?: getString(R.string.error_switch),
+                    ),
                     config,
                 )
                 return
@@ -1347,45 +1421,59 @@ class MonitorService : Service() {
             val followers =
                 recordAndFollow(alternate.subId, config, lines, "auto_failover_follower")
             badSamples = 0
-            finishCycle("${current.title} → ${alternate.title} に切替${followers.status}", config)
+            finishCycle(
+                getString(R.string.monitor_switched, current.title, alternate.title) +
+                    followers.formatStatus(this),
+                config,
+            )
             return
         }
 
-        val detail = buildString {
-            append(current.title)
-            append(" · ")
-            append(
-                when {
-                    latency != null -> "${latency}ms"
-                    latencyProbeFailed -> "疎通確認失敗"
-                    speed != null -> "遅延測定保留"
-                    validated -> "疎通確認済み · 測定保留"
-                    else -> "通信未検証"
-                },
+        val detail = buildList {
+            add(
+                qualitySummary(
+                    when {
+                        latency != null -> getString(R.string.unit_ms, latency)
+                        latencyProbeFailed -> getString(R.string.monitor_unreachable)
+                        speed != null -> getString(R.string.monitor_latency_pending)
+                        validated -> getString(R.string.monitor_verified)
+                        else -> getString(R.string.monitor_unverified)
+                    },
+                ),
             )
-            speed?.let { append(" · ${it}kbps") }
-            append(" · score ${assessment.score}")
             if (badSamples > 0)
-                append(
-                    " · ${if (verdict == QualityVerdict.DEGRADED) "品質低下" else "低品質"} $badSamples/${config.consecutiveFailures}",
+                add(
+                    getString(
+                        if (verdict == QualityVerdict.DEGRADED) R.string.monitor_degraded
+                        else R.string.monitor_bad,
+                        badSamples,
+                        config.consecutiveFailures,
+                    ),
                 )
             if (candidateMeasured && candidateAssessment != null) {
-                append(" · ${alternate.title} score ${candidateAssessment.score}")
+                add(
+                    getString(
+                        R.string.monitor_candidate_score,
+                        alternate.title,
+                        candidateAssessment.score,
+                    ),
+                )
             } else if (alternate?.dbm != null) {
-                append(" · ${alternate.title} ${alternate.dbm}dBm")
+                add(getString(R.string.monitor_candidate_signal, alternate.title, alternate.dbm))
             }
-            if (verdict == QualityVerdict.INCONCLUSIVE) append(" · 次回再測定")
-            if (bad && alternate == null) append(" · 利用可能な切替先なし")
+            if (verdict == QualityVerdict.INCONCLUSIVE) add(getString(R.string.monitor_retest))
+            if (bad && alternate == null) add(getString(R.string.monitor_no_candidate))
             if (
                 badSamples >= config.consecutiveFailures && alternate != null && !candidatePreferred
             ) {
-                append(" · 切替先が明確に良好ではないため維持")
+                add(getString(R.string.monitor_no_gain))
             }
-            if (call == CallState.IN_CALL) append(" · 通話中は切替保留")
-            else if (call == CallState.UNKNOWN) append(" · 通話状態不明のため切替保留")
-            else if (inManualHold && bad) append(" · 手動切替を優先中")
-            else if (inCooldown && bad) append(" · クールダウン中")
+            if (call == CallState.IN_CALL) add(getString(R.string.monitor_in_call))
+            else if (call == CallState.UNKNOWN) add(getString(R.string.monitor_call_unknown))
+            else if (inManualHold && bad) add(getString(R.string.monitor_manual_hold))
+            else if (inCooldown && bad) add(getString(R.string.monitor_cooldown))
         }
+            .joinToString(" · ")
         finishCycle(detail, config, decisionKey())
     }
 
@@ -1428,20 +1516,25 @@ class MonitorService : Service() {
             if (config.wifiVoiceEnabled) add(SimRole.VOICE to config.wifiVoiceSubId)
             if (config.wifiSmsEnabled) add(SimRole.SMS to config.wifiSmsSubId)
         }
-        if (requested.isEmpty()) return WifiPolicyResult("Wi-Fi接続中 · 復帰対象なし", stable = true)
+        if (requested.isEmpty())
+            return WifiPolicyResult(getString(R.string.wifi_no_target), stable = true)
 
         val changed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         requested.forEach { (role, subId) ->
             if (!powerManager.isInteractive)
-                return WifiPolicyResult("スリープ中 · Wi-Fi復帰を保留", stable = false)
+                return WifiPolicyResult(getString(R.string.wifi_sleep), stable = false)
             if (!backend.supports(role)) {
-                skipped += "${role.label}未対応"
+                skipped += getString(R.string.wifi_role_unsupported, getString(role.labelRes))
                 return@forEach
             }
             val line = lines.firstOrNull { it.subId == subId }
             if (line == null) {
-                skipped += if (subId < 0) "${role.label}SIM未設定" else "${role.label}SIM未検出"
+                skipped +=
+                    getString(
+                        if (subId < 0) R.string.wifi_role_unset else R.string.wifi_role_missing,
+                        getString(role.labelRes),
+                    )
                 return@forEach
             }
             val current =
@@ -1452,13 +1545,16 @@ class MonitorService : Service() {
                 }
             if (current == subId) return@forEach
             if (role == SimRole.DATA && manualHoldActive(config, hardOutOfService = false)) {
-                skipped += "データSIMの手動切替を優先中"
+                skipped += getString(R.string.wifi_manual_hold)
                 return@forEach
             }
             setDefaultWithAudit(role, subId, "wifi_restore", lines)
-                .onSuccess { changed += "${role.label}=${line.title}" }
+                .onSuccess {
+                    changed +=
+                        getString(R.string.wifi_role_changed, getString(role.labelRes), line.title)
+                }
                 .onFailure {
-                    skipped += "${role.label}失敗"
+                    skipped += getString(R.string.wifi_role_failed, getString(role.labelRes))
                 }
         }
         switchAudit.observe("wifi_restore_result", lines)
@@ -1466,10 +1562,11 @@ class MonitorService : Service() {
         val message =
             when {
                 changed.isNotEmpty() && skipped.isNotEmpty() ->
-                    "Wi-Fi復帰: ${changed.joinToString()} · ${skipped.joinToString()}"
-                changed.isNotEmpty() -> "Wi-Fi復帰: ${changed.joinToString()}"
-                skipped.isNotEmpty() -> "Wi-Fi復帰保留: ${skipped.joinToString()}"
-                else -> "Wi-Fi接続中 · 既定SIM復帰済み"
+                    getString(R.string.wifi_partial, changed.joinToString(), skipped.joinToString())
+                changed.isNotEmpty() -> getString(R.string.wifi_restored, changed.joinToString())
+                skipped.isNotEmpty() ->
+                    getString(R.string.wifi_restore_pending, skipped.joinToString())
+                else -> getString(R.string.wifi_defaults_restored)
             }
         // 一部だけ復帰できた場合も、残りの対象は従来の間隔で再確認する。
         return WifiPolicyResult(message, stable = skipped.isEmpty())
@@ -1551,30 +1648,36 @@ class MonitorService : Service() {
             val reverting = origin == "comparison_revert"
             fun checkEnvironment() {
                 if (transaction != null) {
-                    check(prefs.pendingTransaction() == transaction) { "一時切替は終了済みです" }
+                    if (prefs.pendingTransaction() != transaction)
+                        throw LocalizedAppException(R.string.error_transaction_ended)
                 }
                 val expected = if (reverting) transaction?.candidateSubId else expectedDataSubId
                 if (expected != null) {
-                    check(SubscriptionManager.getDefaultDataSubscriptionId() == expected) {
-                        "既定SIMが変更されました"
-                    }
+                    if (SubscriptionManager.getDefaultDataSubscriptionId() != expected)
+                        throw LocalizedAppException(R.string.error_default_changed)
                 }
                 // 復帰だけは、通話開始・消灯・監視停止で中断した際にも実行する。
                 if (reverting) return
-                check(!cycleInterrupted() && !Thread.currentThread().isInterrupted) { "監視が中断されました" }
+                if (cycleInterrupted() || Thread.currentThread().isInterrupted)
+                    throw LocalizedAppException(R.string.error_monitor_interrupted)
                 val config = loadConfig()
                 if (origin == "wifi_restore") {
-                    check(config.wifiRestoreEnabled && isWifiActive()) { "Wi-Fi復帰を保留します" }
+                    if (!config.wifiRestoreEnabled || !isWifiActive())
+                        throw LocalizedAppException(R.string.error_wifi_deferred)
                 } else {
-                    check(config.enabled && !isWifiActive()) { "自動切替を保留します" }
-                    check(role == SimRole.DATA || role in config.followers()) { "追従設定が変更されました" }
+                    if (!config.enabled || isWifiActive())
+                        throw LocalizedAppException(R.string.error_auto_deferred)
+                    if (role != SimRole.DATA && role !in config.followers())
+                        throw LocalizedAppException(R.string.error_follower_changed)
                 }
                 if (role == SimRole.DATA) {
                     val original = lines.firstOrNull { it.subId == expectedDataSubId }
                     val outOfService = original?.serviceStateKnown == true && !original.inService
-                    check(!manualHoldActive(config, outOfService)) { "手動切替を優先中です" }
+                    if (manualHoldActive(config, outOfService))
+                        throw LocalizedAppException(R.string.error_manual_hold)
                 }
-                check(!interruptedByCall && callState().allowsSwitch) { "通話中または通話状態が不明です" }
+                if (interruptedByCall || !callState().allowsSwitch)
+                    throw LocalizedAppException(R.string.error_call_state)
             }
             runCatching { checkEnvironment() }
                 .onFailure {
@@ -1597,7 +1700,7 @@ class MonitorService : Service() {
                 backendInfo = info
                 AppState.update {
                     it.copy(
-                        switchBackend = info.label,
+                        switchBackend = info.formatLabel(this),
                         backendChecked = true,
                         supportedRoles = info.supportedRoles,
                     )
@@ -1605,7 +1708,7 @@ class MonitorService : Service() {
                 DiagnosticLog.info(
                     this,
                     "switch_backend_detected",
-                    "端末のSIM切替方式を検出",
+                    getString(R.string.log_backend),
                     mapOf(
                         "backend" to info.id,
                         "roles" to info.supportedRoles.joinToString(",") { it.name.lowercase() },
@@ -1616,7 +1719,7 @@ class MonitorService : Service() {
             .onFailure {
                 AppState.update {
                     it.copy(
-                        switchBackend = "切替方式を確認できません",
+                        switchBackend = getString(R.string.backend_unknown),
                         backendChecked = true,
                         supportedRoles = emptySet(),
                     )
@@ -1624,7 +1727,7 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "switch_backend_failed",
-                    "端末のSIM切替方式を確認できませんでした",
+                    getString(R.string.log_backend_failed),
                     error = it,
                 )
             }
@@ -1685,7 +1788,7 @@ class MonitorService : Service() {
 
         fun checkActive() {
             if (cancelled || cycleInterrupted() || Thread.currentThread().isInterrupted)
-                throw CancellationException("プローブを中断しました")
+                throw CancellationException(getString(R.string.error_probe_cancelled))
         }
 
         fun attempt(
@@ -1741,7 +1844,7 @@ class MonitorService : Service() {
                         DiagnosticLog.warn(
                             this,
                             "probe_fallback",
-                            "SIM固定の測定に失敗し、既定経路で再試行",
+                            getString(R.string.log_probe_fallback),
                             mapOf("host" to url.host),
                             error,
                         )
@@ -1780,7 +1883,7 @@ class MonitorService : Service() {
                         DiagnosticLog.warn(
                             this,
                             "latency_unavailable",
-                            "遅延測定先が応答しませんでした",
+                            getString(R.string.log_latency_unavailable),
                             mapOf("endpointIndex" to index, "timeoutMs" to timeoutMs),
                             error,
                         )
@@ -1883,7 +1986,7 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "alternate_quality_result",
-            "切替先候補の通信品質を測定",
+            getString(R.string.log_candidate_quality),
             mapOf(
                 "subId" to line.subId,
                 "name" to line.title,
@@ -1967,7 +2070,7 @@ class MonitorService : Service() {
                 DiagnosticLog.warn(
                     this,
                     "alternate_probe_unavailable",
-                    "切替先候補の専用ネットワークを取得できません",
+                    getString(R.string.log_candidate_unavailable),
                     mapOf("subId" to subId),
                     it,
                 )
@@ -2018,7 +2121,7 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "comparison_completed",
-            "一時切替の処理結果",
+            getString(R.string.log_comparison_completed),
             mapOf("transactionId" to transaction.id, "result" to result.name),
         )
         return result
@@ -2038,7 +2141,7 @@ class MonitorService : Service() {
         val comparisonStartedAt = SystemClock.elapsedRealtime()
         AppState.update {
             it.copy(
-                status = "比較中 · ${candidate.title}へデータを一時切替",
+                status = getString(R.string.monitor_comparing, candidate.title),
                 lastLatencyMs = null,
                 lastSpeedKbps = null,
             )
@@ -2046,7 +2149,7 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "comparison_trial_started",
-            "候補SIMへ一時切替して比較測定",
+            getString(R.string.log_comparison_started),
             mapOf(
                 "fromSubId" to current.subId,
                 "toSubId" to candidate.subId,
@@ -2093,8 +2196,8 @@ class MonitorService : Service() {
             DiagnosticLog.warn(
                 this,
                 "comparison_trial_aborted",
-                if (timedOut) "回線の反映待ちが時間切れになり比較測定を中断"
-                else "切替または監視環境の都合で比較測定を中断 · 候補SIMの失敗には加算しません",
+                if (timedOut) getString(R.string.log_comparison_timeout)
+                else getString(R.string.log_comparison_aborted),
                 mapOf(
                     "fromSubId" to current.subId,
                     "toSubId" to candidate.subId,
@@ -2235,7 +2338,8 @@ class MonitorService : Service() {
         DiagnosticLog.info(
             this,
             "comparison_trial_result",
-            if (keep) "候補SIMが優位" else "元のSIMへの復帰が必要",
+            if (keep) getString(R.string.log_candidate_better)
+            else getString(R.string.log_restore_required),
             mapOf(
                 "fromSubId" to current.subId,
                 "toSubId" to candidate.subId,
@@ -2311,7 +2415,7 @@ class MonitorService : Service() {
                             DiagnosticLog.warn(
                                 this@MonitorService,
                                 "radio_snapshot_unavailable",
-                                "NetMonster Coreの無線情報を取得できません",
+                                getString(R.string.log_radio_unavailable),
                                 mapOf("subIds" to activeSubIds.joinToString(",")),
                                 error,
                             )
@@ -2359,7 +2463,7 @@ class MonitorService : Service() {
                     DiagnosticLog.info(
                         this@MonitorService,
                         "radio_snapshot",
-                        "回線ごとの無線情報を保存",
+                        getString(R.string.log_radio_snapshot),
                         mapOf(
                             "source" to "monitor_10s",
                             "subId" to subId,
@@ -2408,7 +2512,8 @@ class MonitorService : Service() {
             "${prefix}IntelligencePenalty" to intelligence.penalty,
             "${prefix}CapacityScore" to intelligence.capacityScore,
             "${prefix}Confidence" to intelligence.confidence,
-            "${prefix}IntelligenceReasons" to intelligence.reasons.joinToString(", "),
+            "${prefix}IntelligenceReasons" to
+                intelligence.reasons.joinToString(", ") { it.format(this) },
             "${prefix}ObservedAtElapsed" to radio.observedAtElapsed,
         )
     }
@@ -2517,7 +2622,7 @@ class MonitorService : Service() {
                             DiagnosticLog.warn(
                                 this@MonitorService,
                                 "usage_unavailable",
-                                "SIM別通信量を取得できません",
+                                getString(R.string.log_usage_unavailable),
                                 mapOf("subId" to subId, "name" to line.title),
                                 error,
                             )
@@ -2528,7 +2633,7 @@ class MonitorService : Service() {
                 DiagnosticLog.info(
                     this@MonitorService,
                     "usage_refresh_completed",
-                    "SIM別通信量をバックグラウンド更新",
+                    getString(R.string.log_usage_updated),
                     mapOf(
                         "durationMs" to (SystemClock.elapsedRealtime() - started),
                         "subIds" to refreshed.keys.joinToString(","),
@@ -2602,13 +2707,13 @@ class MonitorService : Service() {
             )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("SIM Pilot")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(message)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(0, "停止", stopIntent)
+            .addAction(0, getString(R.string.action_stop), stopIntent)
             .build()
     }
 

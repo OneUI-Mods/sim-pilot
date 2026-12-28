@@ -63,7 +63,8 @@ object DiagnosticLog {
     ) {
         val application = context.applicationContext
         val timestamp = OffsetDateTime.now()
-        val capturedFields = fields.toMap()
+        val capturedFields = fields.toMutableMap()
+        error?.formatMessage(context)?.let { capturedFields["errorMessage"] = it }
         try {
             writer.execute {
                 runCatching {

@@ -1,14 +1,15 @@
 package dev.simpilot
 
+import androidx.annotation.StringRes
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
-enum class DataPlanType(val label: String) {
-    MONTHLY("毎月更新"),
-    FIXED("期間指定"),
-    FLEXIBLE("柔軟プラン"),
+enum class DataPlanType(@StringRes val labelRes: Int) {
+    MONTHLY(R.string.plan_monthly),
+    FIXED(R.string.plan_fixed),
+    FLEXIBLE(R.string.plan_flexible),
 }
 
 data class DataAllowance(

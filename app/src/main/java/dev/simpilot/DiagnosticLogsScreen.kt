@@ -1,7 +1,9 @@
 package dev.simpilot
 
+import android.content.res.Resources
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -39,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,12 +53,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class DiagnosticLogFilter(val label: String) {
-    ALL("すべて"),
-    RADIO("無線"),
-    DECISION("判定"),
-    SWITCH("切替"),
-    WARNING("警告");
+private enum class DiagnosticLogFilter(@StringRes val labelRes: Int) {
+    ALL(R.string.filter_all),
+    RADIO(R.string.tab_radio),
+    DECISION(R.string.filter_decision),
+    SWITCH(R.string.filter_switch),
+    WARNING(R.string.filter_warning);
 
     fun accepts(entry: DiagnosticLogEntry): Boolean =
         when (this) {
@@ -71,6 +75,7 @@ private enum class DiagnosticLogFilter(val label: String) {
 @Composable
 internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<DiagnosticLogSnapshot?>(null) }
     var filter by remember { mutableStateOf(DiagnosticLogFilter.ALL) }
@@ -90,7 +95,8 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                readError = "ログの読み込みに失敗しました · ${error.localizedMessage.orEmpty()}"
+                readError =
+                    resources.getString(R.string.logs_read_error, error.localizedMessage.orEmpty())
             } finally {
                 loading = false
             }
@@ -103,15 +109,24 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
         ) { uri ->
             if (uri != null) {
                 scope.launch {
-                    exportStatus = "保存中…"
+                    exportStatus = resources.getString(R.string.logs_saving)
                     val result =
                         withContext(Dispatchers.IO) { DiagnosticLogAccess.exportZip(context, uri) }
                     exportStatus =
                         result.fold(
                             onSuccess = {
-                                "${it.fileCount}ファイル・${formatLogSize(it.totalBytes)}を保存しました"
+                                resources.getString(
+                                    R.string.logs_saved,
+                                    it.fileCount,
+                                    formatLogSize(resources, it.totalBytes),
+                                )
                             },
-                            onFailure = { "保存に失敗: ${it.message.orEmpty()}" },
+                            onFailure = {
+                                resources.getString(
+                                    R.string.logs_save_error,
+                                    it.localizedMessage.orEmpty(),
+                                )
+                            },
                         )
                 }
             }
@@ -154,7 +169,7 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
         if (!loading && readError == null && visibleEntries.isEmpty()) {
             item {
                 Text(
-                    "この条件のログはまだありません",
+                    stringResource(R.string.logs_empty),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -169,10 +184,17 @@ internal fun DiagnosticLogsScreen(onBack: () -> Unit, modifier: Modifier = Modif
 private fun DiagnosticLogHeader(onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "戻る")
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.catalog_back),
+            )
         }
         Spacer(Modifier.width(4.dp))
-        Text("診断ログ", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            stringResource(R.string.settings_logs),
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -193,14 +215,21 @@ private fun DiagnosticLogControls(
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "端末内診断",
+                    stringResource(R.string.logs_device),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
                     snapshot?.let {
-                        "${it.fileCount}ファイル · ${formatLogSize(it.totalBytes)} · 最近${it.entries.size}件を表示"
-                    } ?: if (loading) "読み込み中…" else "ログ情報を取得できません",
+                        stringResource(
+                            R.string.logs_overview,
+                            it.fileCount,
+                            formatLogSize(LocalResources.current, it.totalBytes),
+                            it.entries.size,
+                        )
+                    }
+                        ?: if (loading) stringResource(R.string.logs_loading)
+                        else stringResource(R.string.logs_unavailable),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -210,7 +239,7 @@ private fun DiagnosticLogControls(
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ) {
                     Text(
-                        "セル識別情報から大まかな場所を推測できる場合があります。共有先に注意してください。",
+                        stringResource(R.string.logs_privacy),
                         Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -221,14 +250,17 @@ private fun DiagnosticLogControls(
                         enabled = !loading,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
-                        Text(if (loading) "更新中…" else "更新")
+                        Text(
+                            if (loading) stringResource(R.string.logs_refreshing)
+                            else stringResource(R.string.logs_refresh),
+                        )
                     }
                     Button(
                         onClick = onExport,
                         enabled = snapshot?.fileCount?.let { it > 0 } == true,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
-                        Text("ZIPへ保存")
+                        Text(stringResource(R.string.logs_save_zip))
                     }
                 }
                 exportStatus?.let {
@@ -245,7 +277,7 @@ private fun DiagnosticLogControls(
                 FilterChip(
                     selected = filter == candidate,
                     onClick = { onFilter(candidate) },
-                    label = { Text(candidate.label) },
+                    label = { Text(stringResource(candidate.labelRes)) },
                 )
             }
         }
@@ -269,7 +301,12 @@ private fun DiagnosticLogEntryCard(entry: DiagnosticLogEntry) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(8.dp), color = accent.copy(alpha = .14f)) {
                     Text(
-                        entry.level,
+                        when (entry.level) {
+                            "INFO" -> stringResource(R.string.logs_info)
+                            "WARN" -> stringResource(R.string.logs_warning)
+                            "ERROR" -> stringResource(R.string.logs_error)
+                            else -> entry.level
+                        },
                         Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         color = accent,
                         fontWeight = FontWeight.Bold,
@@ -299,7 +336,10 @@ private fun DiagnosticLogEntryCard(entry: DiagnosticLogEntry) {
                 )
             }
             TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "詳細を閉じる" else "JSON詳細")
+                Text(
+                    if (expanded) stringResource(R.string.logs_hide_details)
+                    else stringResource(R.string.logs_json),
+                )
             }
             if (expanded) {
                 SelectionContainer {
@@ -315,9 +355,9 @@ private fun DiagnosticLogEntryCard(entry: DiagnosticLogEntry) {
     }
 }
 
-private fun formatLogSize(bytes: Long): String =
+private fun formatLogSize(resources: Resources, bytes: Long): String =
     when {
-        bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-        bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
-        else -> "$bytes B"
+        bytes >= 1024L * 1024L -> resources.getString(R.string.unit_mb, bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> resources.getString(R.string.unit_kb, bytes / 1024.0)
+        else -> resources.getString(R.string.unit_bytes, bytes)
     }

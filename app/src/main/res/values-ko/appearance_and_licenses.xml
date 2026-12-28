@@ -1,0 +1,18 @@
+<resources>
+    <string name="material_you_description">배경화면 색상에 맞춰 앱 색상을 조정합니다(끄면 기본 파란색 테마 사용)</string>
+    <string name="material_you_unavailable">이 기기에서는 지원되지 않아 기본 파란색 테마를 사용합니다</string>
+    <string name="catalog_app">이 앱</string>
+    <string name="catalog_libraries">오픈소스 라이브러리</string>
+    <string name="catalog_summary">이 앱과 사용 중인 오픈소스 라이브러리(총 %1$d개)</string>
+    <string name="catalog_search">이름, 라이선스 또는 ID로 검색</string>
+    <string name="catalog_empty">일치하는 항목이 없습니다</string>
+    <string name="catalog_copied">복사했습니다</string>
+    <string name="catalog_title">라이선스</string>
+    <string name="catalog_back">뒤로</string>
+    <string name="catalog_error">이 라이선스를 불러올 수 없습니다.</string>
+    <string name="catalog_project">프로젝트 저장소</string>
+    <string name="catalog_rights">독점 라이선스</string>
+    <string name="catalog_source">모든 종속 항목의 저작자 표시 정보는 소스 코드 배포본에 포함된 THIRD_PARTY_NOTICES.md 파일을 참고하세요.</string>
+    <string name="catalog_usage">RIL 값을 검증하고 통합하며 셀 정보와 무선 매개변수를 가져오는 데 사용합니다.</string>
+    <string name="catalog_clear">검색어 지우기</string>
+</resources>

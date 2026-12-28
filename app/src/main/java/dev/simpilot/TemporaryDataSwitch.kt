@@ -107,10 +107,10 @@ internal class TemporaryDataSwitch(
                 restore(transaction).getOrThrow()
             }
             val after = currentDefault()
-            check(after in 0 until Int.MAX_VALUE && after != transaction.candidateSubId) {
-                "元のデータSIMへの復帰を確認できません"
-            }
-            check(complete(transaction, null)) { "一時切替の終了を記録できません" }
+            if (after !in 0 until Int.MAX_VALUE || after == transaction.candidateSubId)
+                throw LocalizedAppException(R.string.error_restore_unconfirmed)
+            if (!complete(transaction, null))
+                throw LocalizedAppException(R.string.error_finish_transaction)
             if (after == transaction.originalSubId) ComparisonResult.REVERTED
             else ComparisonResult.ABORTED_ENVIRONMENTAL
         } catch (error: Exception) {
@@ -120,11 +120,7 @@ internal class TemporaryDataSwitch(
     }
 }
 
-internal data class FollowerResult(val failedRoles: Set<SimRole>) {
-    val status: String
-        get() =
-            if (failedRoles.isEmpty()) "" else " · ${failedRoles.joinToString { it.label }}の追従に失敗"
-}
+internal data class FollowerResult(val failedRoles: Set<SimRole>)
 
 internal fun MonitorConfig.followers(): List<SimRole> = buildList {
     if (followVoice) add(SimRole.VOICE)

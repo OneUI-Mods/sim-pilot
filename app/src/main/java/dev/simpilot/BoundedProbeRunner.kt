@@ -11,6 +11,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
+internal class ProbeTimeoutException(val timeoutMs: Long) :
+    TimeoutException("Probe timed out after ${timeoutMs} ms")
+
 /** 割り込みに応じない名前解決が残っても、監視側の待ち時間と同時実行数を制限する。 */
 internal class BoundedProbeRunner {
     private val threadNumber = AtomicInteger()
@@ -38,7 +41,7 @@ internal class BoundedProbeRunner {
         } catch (error: TimeoutException) {
             runCatching { onTimeout() }
             future.cancel(true)
-            Result.failure(TimeoutException("プローブが${timeoutMs}ms以内に完了しませんでした"))
+            Result.failure(ProbeTimeoutException(timeoutMs))
         } catch (error: RejectedExecutionException) {
             Result.failure(error)
         } catch (error: ExecutionException) {

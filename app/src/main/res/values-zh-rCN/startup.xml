@@ -1,0 +1,4 @@
+<resources>
+    <string name="start_on_boot">开机后自动启动</string>
+    <string name="start_on_boot_detail">开机后，已启用的“移动网络监测”和“连接 Wi-Fi 时切回默认 SIM 卡”功能会恢复运行。即使关闭自动启动，也可以打开应用来恢复这些功能。</string>
+</resources>

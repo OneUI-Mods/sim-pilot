@@ -199,7 +199,12 @@ class SimRepository(
         if (!hasPhonePermission()) {
             detachCallbacks()
             observations.clear()
-            AppState.update { it.copy(lines = emptyList(), status = "電話の権限が必要です") }
+            AppState.update {
+                it.copy(
+                    lines = emptyList(),
+                    status = context.getString(R.string.error_phone_required),
+                )
+            }
             return emptyList()
         }
         if (!canReadRadioDetails()) clearRadioDetails()
@@ -234,7 +239,7 @@ class SimRepository(
                     DiagnosticLog.warn(
                         context,
                         "telephony_callback_failed",
-                        "回線通知を登録できません",
+                        context.getString(R.string.log_telephony_failed),
                         mapOf("subId" to subId),
                         it,
                     )
@@ -310,14 +315,16 @@ class SimRepository(
         val started =
             synchronized(this) {
                 if (closed || paused || !canReadRadioDetails()) {
-                    return Result.failure(IllegalStateException("無線詳細の取得を保留中です"))
+                    return Result.failure(
+                        IllegalStateException(context.getString(R.string.error_radio_deferred)),
+                    )
                 }
                 generation
             }
         return radioSource.read(activeSubIds).mapCatching { metrics ->
             synchronized(this) {
                 check(!closed && !paused && started == generation && canReadRadioDetails()) {
-                    "無線詳細の取得を中断しました"
+                    context.getString(R.string.error_radio_interrupted)
                 }
                 val before = activeSubIds.associateWith {
                     radioObservations[it]?.withoutTimestamp()

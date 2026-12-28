@@ -40,8 +40,7 @@ class RadioIntelligenceTest {
     fun narrowLowCqiCellIsPenalized() {
         val result = RadioIntelligence.assess(radio(bandwidthKhz = 5_000, cqi = 3))
         assertEquals(22, result.penalty)
-        assertTrue(result.reasons.any { it.contains("帯域幅") })
-        assertTrue(result.reasons.any { it.contains("CQI") })
+        assertEquals(listOf(RadioReason.Bandwidth(5_000), RadioReason.Cqi(3)), result.reasons)
     }
 
     @Test
@@ -49,6 +48,7 @@ class RadioIntelligenceTest {
         val result =
             RadioIntelligence.assess(radio(technology = "3G", bandwidthKhz = null, cqi = null))
         assertEquals(14, result.penalty)
+        assertEquals(listOf(RadioReason.Technology("3G")), result.reasons)
         assertTrue(result.capacityScore < RadioIntelligence.assess(radio()).capacityScore)
     }
 
@@ -56,7 +56,7 @@ class RadioIntelligenceTest {
     fun frequentServingCellChangesAddInstabilityPenalty() {
         val result = RadioIntelligence.assess(radio(), recentServingCellChanges = 5)
         assertEquals(10, result.penalty)
-        assertTrue(result.reasons.any { it.contains("5回/2分") })
+        assertEquals(listOf(RadioReason.ServingCellChanges(5)), result.reasons)
     }
 
     @Test
