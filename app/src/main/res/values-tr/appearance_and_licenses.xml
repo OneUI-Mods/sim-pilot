@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_you_description">Uygulama renklerini duvar kağıdınıza uyarlayın (kapalıyken varsayılan mavi tema kullanılır)</string>
+    <string name="material_you_unavailable">Bu cihazda desteklenmiyor; varsayılan mavi tema kullanılıyor</string>
+    <string name="catalog_app">Bu uygulama</string>
+    <string name="catalog_libraries">Açık kaynak kitaplıkları</string>
+    <string name="catalog_summary">Uygulama ve açık kaynak bileşenleri (%1$d)</string>
+    <string name="catalog_search">Ada, lisansa veya kimliğe göre ara</string>
+    <string name="catalog_empty">Eşleşen bileşen yok</string>
+    <string name="catalog_copied">Kopyalandı</string>
+    <string name="catalog_title">Lisanslar</string>
+    <string name="catalog_back">Geri</string>
+    <string name="catalog_error">Bu lisans yüklenemedi.</string>
+    <string name="catalog_project">Proje deposu</string>
+    <string name="catalog_rights">Özel mülk</string>
+    <string name="catalog_source">Tüm bağımlılık atıfları için kaynak dağıtımındaki THIRD_PARTY_NOTICES.md dosyasına bakın.</string>
+    <string name="catalog_usage">RIL değerlerini doğrulamak, birleştirmek ve hücre bilgileri ile radyo parametrelerini almak için kullanılır.</string>
+    <string name="catalog_clear">Aramayı temizle</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start_on_boot">Iniciar automáticamente al encender el dispositivo</string>
+    <string name="start_on_boot_detail">Reanuda la supervisión activada y la restauración por Wi-Fi tras el arranque. También puedes iniciarlas abriendo la app.</string>
+</resources>

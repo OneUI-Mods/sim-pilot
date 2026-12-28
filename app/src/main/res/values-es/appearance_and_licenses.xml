@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_you_description">Adapta los colores de la app a tu fondo de pantalla (usa el tema azul predeterminado si está desactivado)</string>
+    <string name="material_you_unavailable">No compatible en este dispositivo; se usa el tema azul predeterminado</string>
+    <string name="catalog_app">Esta app</string>
+    <string name="catalog_libraries">Bibliotecas de código abierto</string>
+    <string name="catalog_summary">App y componentes de código abierto (%1$d)</string>
+    <string name="catalog_search">Buscar por nombre, licencia o ID</string>
+    <string name="catalog_empty">No hay componentes coincidentes</string>
+    <string name="catalog_copied">Copiado</string>
+    <string name="catalog_title">Licencias</string>
+    <string name="catalog_back">Atrás</string>
+    <string name="catalog_error">No se pudo cargar esta licencia.</string>
+    <string name="catalog_project">Repositorio del proyecto</string>
+    <string name="catalog_rights">Propietario</string>
+    <string name="catalog_source">Consulta THIRD_PARTY_NOTICES.md en la distribución del código fuente para ver todas las atribuciones de dependencias.</string>
+    <string name="catalog_usage">Se utiliza para validar y combinar lecturas RIL y obtener información de celdas y parámetros de radio.</string>
+    <string name="catalog_clear">Borrar búsqueda</string>
+</resources>

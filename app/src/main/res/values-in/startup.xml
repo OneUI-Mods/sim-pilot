@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start_on_boot">Mulai otomatis setelah perangkat menyala</string>
+    <string name="start_on_boot_detail">Melanjutkan pemantauan yang aktif dan pemulihan Wi-Fi setelah perangkat menyala. Anda tetap dapat memulainya dengan membuka aplikasi.</string>
+</resources>

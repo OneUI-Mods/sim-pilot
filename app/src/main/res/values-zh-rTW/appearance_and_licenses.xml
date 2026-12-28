@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_you_description">依照桌布色彩調整應用程式配色（關閉時使用預設藍色主題）</string>
+    <string name="material_you_unavailable">此裝置不支援此功能；將使用預設藍色主題</string>
+    <string name="catalog_app">本應用程式</string>
+    <string name="catalog_libraries">開放原始碼程式庫</string>
+    <string name="catalog_summary">本應用程式與開放原始碼元件（共 %1$d 項）</string>
+    <string name="catalog_search">依名稱、授權條款或 ID 搜尋</string>
+    <string name="catalog_empty">找不到相符的元件</string>
+    <string name="catalog_copied">已複製</string>
+    <string name="catalog_title">授權條款</string>
+    <string name="catalog_back">返回</string>
+    <string name="catalog_error">無法載入此授權條款。</string>
+    <string name="catalog_project">專案存放庫</string>
+    <string name="catalog_rights">保留所有權利</string>
+    <string name="catalog_source">所有相依元件的署名資訊請參閱原始碼發佈套件中的 THIRD_PARTY_NOTICES.md。</string>
+    <string name="catalog_usage">用於驗證與整合 RIL 讀數，並取得基地台資訊與無線電參數。</string>
+    <string name="catalog_clear">清除搜尋</string>
+</resources>

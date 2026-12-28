@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start_on_boot">開機後自動啟動</string>
+    <string name="start_on_boot_detail">於開機後恢復已啟用的監控與 Wi-Fi 還原功能。您仍可透過開啟本應用程式來手動啟動。</string>
+</resources>

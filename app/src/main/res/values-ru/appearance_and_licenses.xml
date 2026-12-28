@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="material_you_description">Подбирать цвета приложения под обои (если выключено, используется стандартная синяя тема)</string>
+    <string name="material_you_unavailable">Не поддерживается на этом устройстве; используется стандартная синяя тема</string>
+    <string name="catalog_app">Это приложение</string>
+    <string name="catalog_libraries">Библиотеки с открытым исходным кодом</string>
+    <string name="catalog_summary">Приложение и компоненты с открытым исходным кодом (%1$d)</string>
+    <string name="catalog_search">Поиск по названию, лицензии или ID</string>
+    <string name="catalog_empty">Подходящие компоненты не найдены</string>
+    <string name="catalog_copied">Скопировано</string>
+    <string name="catalog_title">Лицензии</string>
+    <string name="catalog_back">Назад</string>
+    <string name="catalog_error">Не удалось загрузить эту лицензию.</string>
+    <string name="catalog_project">Репозиторий проекта</string>
+    <string name="catalog_rights">Все права защищены</string>
+    <string name="catalog_source">Сведения обо всех зависимостях приведены в файле THIRD_PARTY_NOTICES.md в исходном коде.</string>
+    <string name="catalog_usage">Используется для проверки и объединения показаний RIL, а также получения сведений о сотах и радиопараметрах.</string>
+    <string name="catalog_clear">Очистить поиск</string>
+</resources>

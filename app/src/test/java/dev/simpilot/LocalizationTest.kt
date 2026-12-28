@@ -15,6 +15,12 @@ class LocalizationTest {
             "values-ja" to "ja",
             "values-ko" to "ko",
             "values-zh-rCN" to "zh-CN",
+            "values-zh-rTW" to "zh-TW",
+            "values-ru" to "ru",
+            "values-pt-rBR" to "pt-BR",
+            "values-in" to "id",
+            "values-tr" to "tr",
+            "values-es" to "es",
         )
     private val androidNamespace = "http://schemas.android.com/apk/res/android"
 

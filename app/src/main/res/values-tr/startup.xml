@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="start_on_boot">Cihaz açıldıktan sonra otomatik başlat</string>
+    <string name="start_on_boot_detail">Açılış sonrasında etkin izleme ve Wi-Fi geri yükleme özelliklerini sürdürür. Bunları uygulamayı açarak da başlatabilirsiniz.</string>
+</resources>
