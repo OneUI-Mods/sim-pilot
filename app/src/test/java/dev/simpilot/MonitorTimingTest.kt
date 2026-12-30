@@ -237,6 +237,7 @@ class MonitorTimingTest {
         wakeCycle: Boolean = false,
         hasCellularNetwork: Boolean = true,
         latencyMs: Long? = 35L,
+        latencyThresholdMs: Int = 1_200,
         latencyProbeFailed: Boolean = false,
         speedDue: Boolean = true,
         periodicSpeedDue: Boolean = false,
@@ -256,7 +257,7 @@ class MonitorTimingTest {
             forceDeepProbe = forceDeepProbe,
             weakSignal = weakSignal,
             radioQualityPoor = radioQualityPoor,
-            latencyThresholdMs = 1_200,
+            latencyThresholdMs = latencyThresholdMs,
             recentHealthySpeed = recentHealthySpeed,
             mode = mode,
         )
@@ -405,6 +406,39 @@ class MonitorTimingTest {
     }
 
     @Test
+    fun latencyTriggerDependsOnProbeMode() {
+        fun triggers(mode: ProbeMode, latency: Long) =
+            shouldMeasureSpeed(mode = mode, latencyMs = latency, latencyThresholdMs = 600)
+
+        assertFalse(triggers(ProbeMode.HIGH_MOBILITY, 450))
+        assertTrue(triggers(ProbeMode.HIGH_MOBILITY, 600))
+        assertFalse(triggers(ProbeMode.POWER_SAVING, 480))
+        assertFalse(triggers(ProbeMode.POWER_SAVING, 500))
+        assertTrue(triggers(ProbeMode.POWER_SAVING, 501))
+        assertTrue(triggers(ProbeMode.POWER_SAVING, 510))
+    }
+
+    @Test
+    fun onlyHealthySpeedExtendsCooldown() {
+        val cache = SpeedProbeCache()
+        for ((mode, interval) in
+            listOf(ProbeMode.POWER_SAVING to 90_000L, ProbeMode.HIGH_MOBILITY to 120_000L)) {
+            fun due(elapsed: Long) =
+                cache.due(1, 1000L + elapsed, mode = mode, speedThresholdKbps = 500)
+
+            cache.record(1, 1000L, 500L)
+            assertFalse(due(interval - 1))
+            assertTrue(due(interval))
+            assertTrue(cache.due(1, 31_000L))
+            for (speed in listOf(499L, null)) {
+                cache.record(1, 1000L, speed)
+                assertFalse(due(29_999L))
+                assertTrue(due(30_000L))
+            }
+        }
+    }
+
+    @Test
     fun mobilityAllowsSpeedOnlyForLatencyOrForcedTests() {
         val moving = ProbeMode.HIGH_MOBILITY
         assertFalse(
@@ -416,8 +450,8 @@ class MonitorTimingTest {
             ),
         )
         assertTrue(shouldMeasureSpeed(mode = moving, forceDeepProbe = true))
-        assertTrue(shouldMeasureSpeed(mode = moving, latencyMs = 801))
-        assertFalse(shouldMeasureSpeed(mode = moving, latencyMs = 800))
+        assertTrue(shouldMeasureSpeed(mode = moving, latencyMs = 1_200))
+        assertFalse(shouldMeasureSpeed(mode = moving, latencyMs = 1_199))
         assertFalse(shouldMeasureSpeed(mode = moving, forceDeepProbe = true, speedDue = false))
         assertTrue(shouldMeasureSpeed(mode = ProbeMode.POWER_SAVING, periodicSpeedDue = true))
     }

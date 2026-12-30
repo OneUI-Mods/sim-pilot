@@ -2,13 +2,14 @@ package dev.simpilot
 
 internal enum class ProbeMode(
     val speedIntervalMs: Long,
+    val speedMinIntervalMs: Long,
     val realtimeGapMs: Long,
     val radioIntervalMs: Long,
     val alternateIntervalMs: Long,
 ) {
-    NORMAL(15 * 60_000L, 10_000L, 10_000L, 5 * 60_000L),
-    POWER_SAVING(60 * 60_000L, 30_000L, 30_000L, 15 * 60_000L),
-    HIGH_MOBILITY(60 * 60_000L, 45_000L, 30_000L, 15 * 60_000L),
+    NORMAL(15 * 60_000L, MonitorTiming.SPEED_MIN_INTERVAL_MS, 10_000L, 10_000L, 5 * 60_000L),
+    POWER_SAVING(60 * 60_000L, 90_000L, 30_000L, 30_000L, 15 * 60_000L),
+    HIGH_MOBILITY(60 * 60_000L, 120_000L, 45_000L, 30_000L, 15 * 60_000L),
 }
 
 internal object MonitorTiming {
@@ -72,8 +73,14 @@ internal object MonitorTiming {
             wakeCycle || !hasCellularNetwork || latencyProbeFailed || latencyMs == null || !speedDue
         )
             return false
-        if (forceDeepProbe || latencyMs > latencyThresholdMs * 2L / 3L) return true
-        if (mode == ProbeMode.HIGH_MOBILITY) return false
+        if (forceDeepProbe) return true
+        val highLatency =
+            when (mode) {
+                ProbeMode.NORMAL -> latencyMs > latencyThresholdMs * 2L / 3L
+                ProbeMode.POWER_SAVING -> latencyMs > latencyThresholdMs * 5L / 6L
+                ProbeMode.HIGH_MOBILITY -> return latencyMs >= latencyThresholdMs
+            }
+        if (highLatency) return true
         // 無線品質だけが悪化した場合に限り、直近の良好な実測値をもとに再測定を控える。
         return weakSignal || periodicSpeedDue || (radioQualityPoor && !recentHealthySpeed)
     }
@@ -158,9 +165,16 @@ internal class SpeedProbeCache {
         subId: Int,
         now: Long,
         intervalMs: Long = MonitorTiming.SPEED_MIN_INTERVAL_MS,
+        mode: ProbeMode = ProbeMode.NORMAL,
+        speedThresholdKbps: Int = 0,
     ): Boolean {
         val previous = measurements[subId] ?: return true
-        return now - previous.at >= maxOf(intervalMs, MonitorTiming.SPEED_MIN_INTERVAL_MS)
+        // 前回が低速または失敗なら、回復確認や切替判断を遅らせない。
+        val minimum =
+            if (previous.speed != null && previous.speed >= speedThresholdKbps)
+                mode.speedMinIntervalMs
+            else MonitorTiming.SPEED_MIN_INTERVAL_MS
+        return now - previous.at >= maxOf(intervalMs, minimum)
     }
 
     fun recent(subId: Int, now: Long): Long? =

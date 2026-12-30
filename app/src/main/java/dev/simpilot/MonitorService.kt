@@ -1104,12 +1104,18 @@ class MonitorService : Service() {
                 current.radio,
                 recentServingCellChanges(current.subId, nowElapsed),
             )
-        val speedDue = speedCache.due(dataSubId, nowElapsed)
         val radioQualityPoor =
             current.radio?.let {
                 AutoSwitchDecider.radioQualityPenalty(it.rsrqDb, it.sinrDb) >= 12
             } == true || currentIntelligence.poor
-        val speedMode = probeMode(config)
+        val speedMode = if (forceDeepProbe) ProbeMode.NORMAL else probeMode(config)
+        val speedDue =
+            speedCache.due(
+                dataSubId,
+                nowElapsed,
+                mode = speedMode,
+                speedThresholdKbps = config.speedThresholdKbps,
+            )
         val periodicSpeedDue =
             speedCache.due(
                 dataSubId,
