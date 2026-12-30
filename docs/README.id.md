@@ -28,7 +28,7 @@ Di **Pengaturan**, opsi **Mulai otomatis setelah perangkat menyala** aktif secar
 
 Diperlukan perangkat DSDV berarsitektur `arm64-v8a` dengan Android 12 (API 31) atau lebih baru, serta Shizuku atau Shizuku Plus. Android 16 dan One UI 7/8/9 turut didukung, dan hanya fitur yang metode pengalihannya terdeteksi kompatibel di perangkat yang akan diaktifkan.
 
-Rilis stabil `v1.12.0` menargetkan target SDK API 37. Untuk menjaga ukuran APK tetap kecil, build rilis mengecilkan kode dengan R8, menghapus resource yang tidak digunakan, dan hanya menyertakan 10 lokal yang didukung (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`).
+Rilis stabil `v1.12.1` menargetkan target SDK API 37. Untuk menjaga ukuran APK tetap kecil, build rilis mengecilkan kode dengan R8, menghapus resource yang tidak digunakan, dan hanya menyertakan 10 lokal yang didukung (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`).
 
 1. Pasang APK dari [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) atau [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest).
 2. Jalankan Shizuku dan berikan izin akses ke SIM Pilot.
