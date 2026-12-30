@@ -28,7 +28,7 @@
 
 Android 12 (API 31) veya üzerini çalıştıran `arm64-v8a` destekli bir DSDV cihaz ile Shizuku veya Shizuku Plus gereklidir. Android 16 ve One UI 7/8/9 desteklenir; yalnızca cihazda uyumlu geçiş yöntemi algılanan özellikler etkinleştirilir.
 
-Kararlı `v1.12.1` sürümü API 37 hedef SDK’sını kullanır. Yayın APK’sını küçük tutmak için R8 ile kod küçültme ve kullanılmayan kaynakların kaldırılması uygulanır ve yalnızca desteklenen 10 yerel ayar (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`) paketlenir.
+Kararlı `v1.12.2` sürümü API 37 hedef SDK’sını kullanır. Yayın APK’sını küçük tutmak için R8 ile kod küçültme ve kullanılmayan kaynakların kaldırılması uygulanır ve yalnızca desteklenen 10 yerel ayar (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`) paketlenir.
 
 1. APK’yı [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) veya [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest) üzerinden yükleyin.
 2. Shizuku’yu başlatın ve SIM Pilot’a erişim izni verin.

@@ -28,7 +28,7 @@
 
 需要執行 Android 12（API 31）以上版本、支援 `arm64-v8a` 的雙卡雙待（DSDV）裝置，以及 Shizuku 或 Shizuku Plus。已相容於 Android 16 與 One UI 7/8/9 環境，且只會啟用在裝置上偵測到相容切換方式的功能。
 
-穩定版 `v1.12.1` 的目標 SDK 為 API 37。正式版 APK 採用 R8 程式碼壓縮並移除未使用的資源，同時僅保留支援的 10 種語系（`en` / `ja` / `ko` / `zh-CN` / `zh-TW` / `ru` / `pt-BR` / `id` / `tr` / `es`）以縮減檔案大小。
+穩定版 `v1.12.2` 的目標 SDK 為 API 37。正式版 APK 採用 R8 程式碼壓縮並移除未使用的資源，同時僅保留支援的 10 種語系（`en` / `ja` / `ko` / `zh-CN` / `zh-TW` / `ru` / `pt-BR` / `id` / `tr` / `es`）以縮減檔案大小。
 
 1. 從 [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) 或 [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest) 安裝正式版 APK。
 2. 啟動 Shizuku 並授權 SIM Pilot 存取權限。
