@@ -44,7 +44,11 @@ class AppPreferences private constructor(private val source: Context) {
     @Synchronized
     fun updateConfig(change: (MonitorConfig) -> MonitorConfig): MonitorConfig {
         val latest = readConfig()
-        val next = change(latest)
+        val changed = change(latest)
+        val next =
+            changed.copy(
+                powerSavingMobilityThreshold = changed.powerSavingMobilityThreshold.coerceIn(2..6),
+            )
         if (next != latest) save(next)
         mutableConfig.value = next
         return next
@@ -74,6 +78,18 @@ class AppPreferences private constructor(private val source: Context) {
             speedThresholdKbps = if (qualityV2) prefs.getInt("speed", 5_000) else 5_000,
             weakSignalDbm = prefs.getInt("weak_signal_dbm", -114),
             consecutiveFailures = prefs.getInt("failures", 3),
+            powerSavingEnabled = prefs.getBoolean("power_saving_enabled", false),
+            powerSavingOnWifi = prefs.getBoolean("power_saving_on_wifi", true),
+            powerSavingOnScreenOff = prefs.getBoolean("power_saving_on_screen_off", true),
+            powerSavingOnHighMobility = prefs.getBoolean("power_saving_on_high_mobility", true),
+            powerSavingOnLowBattery = prefs.getBoolean("power_saving_on_low_battery", true),
+            powerSavingReduceProbes = prefs.getBoolean("power_saving_reduce_probes", true),
+            powerSavingMobilityThreshold =
+                prefs.getInt("power_saving_mobility_threshold", 3).coerceIn(2..6),
+            powerSavingTarget =
+                PowerSavingTarget.entries.firstOrNull {
+                    it.name == prefs.getString("power_saving_target", null)
+                } ?: PowerSavingTarget.ALL_ACTIVE,
             cooldownMinutes = prefs.getInt("cooldown", 5),
         )
     }
@@ -97,9 +113,49 @@ class AppPreferences private constructor(private val source: Context) {
             .putInt("weak_signal_dbm", config.weakSignalDbm)
             .putBoolean("quality_v2", true)
             .putInt("failures", config.consecutiveFailures)
+            .putBoolean("power_saving_enabled", config.powerSavingEnabled)
+            .putBoolean("power_saving_on_wifi", config.powerSavingOnWifi)
+            .putBoolean("power_saving_on_screen_off", config.powerSavingOnScreenOff)
+            .putBoolean("power_saving_on_high_mobility", config.powerSavingOnHighMobility)
+            .putBoolean("power_saving_on_low_battery", config.powerSavingOnLowBattery)
+            .putBoolean("power_saving_reduce_probes", config.powerSavingReduceProbes)
+            .putInt("power_saving_mobility_threshold", config.powerSavingMobilityThreshold)
+            .putString("power_saving_target", config.powerSavingTarget.name)
             .putInt("cooldown", config.cooldownMinutes)
             .apply()
     }
+
+    @Synchronized
+    fun loadPowerSavingSavedMasks(): Map<Int, Long> {
+        val json = JSONObject(prefs.getString(POWER_SAVING_MASKS, null) ?: return emptyMap())
+        return json.keys().asSequence().associate { key ->
+            val id = key.toInt()
+            val mask = json.getLong(key)
+            check(id >= 0 && mask != 0L && PowerSavingPolicy.isNrAllowed(mask))
+            id to mask
+        }
+    }
+
+    @Synchronized
+    fun savePowerSavingSavedMasks(masks: Map<Int, Long>): Boolean {
+        val previous = prefs.getString(POWER_SAVING_MASKS, null)
+        val encoded =
+            if (masks.isEmpty()) null
+            else
+                JSONObject()
+                    .apply {
+                        masks.forEach { (id, mask) -> put(id.toString(), mask) }
+                    }
+                    .toString()
+        if (prefs.edit().putString(POWER_SAVING_MASKS, encoded).commit()) return true
+        // 保存に失敗してもメモリ上は更新されるため、未保存の値を次の操作で使わせない。
+        check(prefs.edit().putString(POWER_SAVING_MASKS, previous).commit()) {
+            "power_mask_rollback_failed"
+        }
+        return false
+    }
+
+    @Synchronized fun hasPowerSavingSavedMasks(): Boolean = prefs.contains(POWER_SAVING_MASKS)
 
     fun loadPlans(): List<SimPlanConfig> = runCatching {
         val array = JSONArray(prefs.getString("data_plans", "[]") ?: "[]")
@@ -287,6 +343,7 @@ class AppPreferences private constructor(private val source: Context) {
         }
 
     companion object {
+        private const val POWER_SAVING_MASKS = "power_saving_saved_masks"
         private const val TRANSACTION_ID = "temporary_switch_id"
         private const val ORIGINAL_SIM = "temporary_original"
         private const val CANDIDATE_SIM = "temporary_candidate"
@@ -309,6 +366,14 @@ class AppPreferences private constructor(private val source: Context) {
                 "weak_signal_dbm",
                 "quality_v2",
                 "failures",
+                "power_saving_enabled",
+                "power_saving_on_wifi",
+                "power_saving_on_screen_off",
+                "power_saving_on_high_mobility",
+                "power_saving_on_low_battery",
+                "power_saving_reduce_probes",
+                "power_saving_mobility_threshold",
+                "power_saving_target",
                 "cooldown",
             )
         private var instance: AppPreferences? = null

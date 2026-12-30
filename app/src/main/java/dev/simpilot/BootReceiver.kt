@@ -31,11 +31,18 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun handleBoot(context: Context, action: String) {
         val preferences = AppPreferences(context)
-        if (action != Intent.ACTION_MY_PACKAGE_REPLACED && !preferences.startOnBoot) return
         val config = preferences.load()
+        val startMonitoring =
+            config.needsService() &&
+                (action == Intent.ACTION_MY_PACKAGE_REPLACED || preferences.startOnBoot)
+        val restorePower = !config.powerSavingEnabled && preferences.hasPowerSavingSavedMasks()
+        if (!startMonitoring && !restorePower) return
         val unlocked = context.getSystemService(UserManager::class.java).isUserUnlocked
         val forceCheck =
-            unlocked && action == Intent.ACTION_BOOT_COMPLETED && preferences.claimUnlockCheck()
+            startMonitoring &&
+                unlocked &&
+                action == Intent.ACTION_BOOT_COMPLETED &&
+                preferences.claimUnlockCheck()
         DiagnosticLog.info(
             context,
             "system_event",
@@ -44,31 +51,38 @@ class BootReceiver : BroadcastReceiver() {
                 "action" to action,
                 "userUnlocked" to unlocked,
                 "monitorEnabled" to config.enabled,
+                "powerSavingEnabled" to config.powerSavingEnabled,
+                "restorePowerSaving" to restorePower,
                 "wifiRestoreEnabled" to config.wifiRestoreEnabled,
                 "shizukuReady" to ShizukuBridge.isReady(),
                 "forceCheck" to forceCheck,
             ),
         )
-        if (config.needsService()) {
-            runCatching {
-                MonitorService.start(context, testNow = forceCheck, reason = "system:$action")
-            }
-                .onSuccess {
-                    DiagnosticLog.info(
-                        context,
-                        "service_start_requested",
-                        context.getString(R.string.log_start_requested),
-                    )
-                }
-                .onFailure {
-                    DiagnosticLog.error(
-                        context,
-                        "service_start_failed",
-                        context.getString(R.string.log_start_failed),
-                        error = it,
-                    )
-                }
+        runCatching {
+            if (restorePower && !startMonitoring) MonitorService.restorePowerSavingAndStop(context)
+            else
+                MonitorService.start(
+                    context,
+                    testNow = forceCheck,
+                    reason = "system:$action",
+                    restorePowerSaving = restorePower,
+                )
         }
+            .onSuccess {
+                DiagnosticLog.info(
+                    context,
+                    "service_start_requested",
+                    context.getString(R.string.log_start_requested),
+                )
+            }
+            .onFailure {
+                DiagnosticLog.error(
+                    context,
+                    "service_start_failed",
+                    context.getString(R.string.log_start_failed),
+                    error = it,
+                )
+            }
     }
 
     private companion object {

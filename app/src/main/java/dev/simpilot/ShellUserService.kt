@@ -5,8 +5,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
+import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import androidx.annotation.Keep
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import org.json.JSONObject
 import rikka.shizuku.SystemServiceHelper
 
@@ -52,11 +56,7 @@ class ShellUserService : IShellService.Stub {
     @Suppress("DEPRECATION", "MissingPermission")
     override fun mobileUsage(subId: Int, startTime: Long, endTime: Long): String = runCatching {
         require(subId >= 0 && startTime >= 0 && endTime >= startTime)
-        val context = checkNotNull(serviceContext) { "UserService context unavailable" }
-        val shellContext = runCatching {
-            context.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
-        }
-            .getOrDefault(context)
+        val shellContext = shellContext()
         val apiBytes = runCatching {
             val telephony =
                 shellContext
@@ -95,6 +95,68 @@ class ShellUserService : IShellService.Stub {
                 }
                 .toString()
         }
+
+    private fun shellContext(): Context {
+        val context = checkNotNull(serviceContext) { "UserService context unavailable" }
+        return runCatching {
+                context.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
+            }
+            .getOrDefault(context)
+    }
+
+    override fun getAllowedNetworkTypes(subId: Int, reason: Int): String =
+        networkTypes(subId, reason, null)
+
+    override fun setAllowedNetworkTypes(
+        subId: Int,
+        reason: Int,
+        allowedNetworkTypes: Long,
+    ): String = networkTypes(subId, reason, allowedNetworkTypes)
+
+    private fun networkTypes(subId: Int, reason: Int, requested: Long?): String {
+        val response = JSONObject().put("subId", subId).put("reason", reason)
+        runCatching {
+            require(subId >= 0 && reason == PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER)
+            require(requested != 0L)
+            // app_process では電話サービスの初期化が済んでいないため、Binder を直接使う。
+            val phone =
+                powerSavingBinder(
+                    SystemServiceHelper.getSystemService("phone"),
+                    "com.android.internal.telephony.ITelephony\$Stub",
+                )
+            val actual = phone.networkTypes(subId, requested, ::isInCall)
+            response.put("bitmask", actual)
+            check(PowerSavingPolicy.matchesReadback(requested, actual)) { "mask_mismatch" }
+            response.put("ok", true)
+        }
+            .onFailure { error ->
+                response
+                    .put("ok", false)
+                    .put("error", error.javaClass.simpleName + ": " + error.message.orEmpty())
+            }
+        return response.toString()
+    }
+
+    @Suppress("MissingPermission")
+    private fun isInCall(): Boolean =
+        runCatching {
+            powerSavingBinder(
+                    SystemServiceHelper.getSystemService("telecom"),
+                    "com.android.internal.telecom.ITelecomService\$Stub",
+                )
+                .isInCall()
+        }
+            .getOrNull()
+            ?: runCatching { shellContext().getSystemService(TelecomManager::class.java)?.isInCall }
+                .getOrNull()
+            ?: error("call_state_unavailable")
+
+    private fun powerSavingBinder(binder: IBinder?, stub: String): PowerSavingBinder {
+        val factory = Class.forName(stub).getMethod("asInterface", IBinder::class.java)
+        val proxy = checkNotNull(factory.invoke(null, checkNotNull(binder) { stub }))
+        // 非公開のプロキシ実装ではなく、戻り値の AIDL インターフェースからメソッドを取得する。
+        return PowerSavingBinder(factory.returnType, proxy, Process.myUid())
+    }
 
     private fun usageFromNetstatsDump(subId: Int, startTime: Long, endTime: Long): Long {
         val output = runRawCommand("/system/bin/dumpsys", "netstats", "--full")
@@ -156,6 +218,73 @@ class ShellUserService : IShellService.Stub {
     companion object {
         private const val ISUB_STUB = "com.android.internal.telephony.ISub\$Stub"
         private const val MAX_TRANSACTION_SCAN = 256
+    }
+}
+
+/** 端末によって異なる呼び出し元パッケージ名と機能 ID の有無を吸収する。 */
+internal class PowerSavingBinder(
+    private val contract: Class<*>,
+    private val proxy: Any,
+    private val uid: Int,
+) {
+    fun networkTypes(subId: Int, requested: Long?, isInCall: () -> Boolean): Long {
+        val reason = PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER
+        // 読み戻し用のメソッドを解決できない端末では書き込みを始めない。
+        val getter =
+            find("getAllowedNetworkTypesForReason", 2 downTo 0, Int::class.java, Int::class.java)
+        if (requested != null) {
+            require(requested != 0L)
+            val setter =
+                find(
+                    "setAllowedNetworkTypesForReason",
+                    0..2,
+                    Int::class.java,
+                    Int::class.java,
+                    Long::class.java,
+                )
+            val result =
+                invoke(setter, subId, reason, requested) {
+                    // 接続待ちやパッケージ名の再試行中に着信することがある。
+                    check(!isInCall()) { "in_call" }
+                }
+            check(result != false) { "set_rejected" }
+        }
+        return invoke(getter, subId, reason) as Long
+    }
+
+    fun isInCall(): Boolean = invoke(find("isInCall", 2 downTo 0)) as Boolean
+
+    private fun find(name: String, stringCounts: IntProgression, vararg prefix: Class<*>): Method {
+        for (count in stringCounts) {
+            try {
+                return contract.getMethod(name, *prefix, *Array(count) { String::class.java })
+            } catch (_: NoSuchMethodException) {
+                // 末尾の文字列引数の数だけを変えて次の候補を探す。
+            }
+        }
+        throw NoSuchMethodException("${contract.name}.$name")
+    }
+
+    private fun invoke(method: Method, vararg values: Any, beforeCall: () -> Unit = {}): Any? {
+        val args = arrayOfNulls<Any>(method.parameterCount)
+        values.copyInto(args)
+        val hasPackage = args.size > values.size
+        val packages =
+            if (hasPackage && uid == 0) listOf("com.android.shell", "android", null)
+            else listOf("com.android.shell")
+        val candidates = packages.iterator()
+        while (true) {
+            val callingPackage = candidates.next()
+            // 機能 ID がある場合は null のまま渡す。
+            if (hasPackage) args[values.size] = callingPackage
+            beforeCall()
+            try {
+                return method.invoke(proxy, *args)
+            } catch (error: InvocationTargetException) {
+                val cause = error.targetException
+                if (cause !is SecurityException || !candidates.hasNext()) throw cause
+            }
+        }
     }
 }
 

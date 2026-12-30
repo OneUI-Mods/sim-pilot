@@ -83,6 +83,34 @@ object ShizukuBridge {
         json.getLong("totalBytes")
     }
 
+    fun getAllowedNetworkTypes(
+        subId: Int,
+        reason: Int = PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER,
+    ): Result<Long> = networkTypes(subId, reason, null)
+
+    fun setAllowedNetworkTypes(
+        subId: Int,
+        bitmask: Long,
+        reason: Int = PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER,
+    ): Result<Long> = networkTypes(subId, reason, bitmask)
+
+    private fun networkTypes(subId: Int, reason: Int, requested: Long?): Result<Long> =
+        runCatching {
+            require(subId >= 0 && reason == PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER)
+            require(requested != 0L)
+            requireAccess()
+            val service = ShellUserServiceManager.requireService()
+            val response =
+                if (requested == null) service.getAllowedNetworkTypes(subId, reason)
+                else service.setAllowedNetworkTypes(subId, reason, requested)
+            val json = JSONObject(response)
+            check(json.getInt("subId") == subId && json.getInt("reason") == reason)
+            check(json.optBoolean("ok")) { json.optString("error").take(200) }
+            val actual = json.getLong("bitmask")
+            check(PowerSavingPolicy.matchesReadback(requested, actual)) { "mask_mismatch" }
+            actual
+        }
+
     private fun requireAccess() {
         if (!isReady()) throw LocalizedAppException(R.string.error_shizuku_not_running)
         if (!isGranted()) throw LocalizedAppException(R.string.error_shizuku_permission)

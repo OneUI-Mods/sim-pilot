@@ -1,11 +1,20 @@
 package dev.simpilot
 
+internal enum class ProbeMode(
+    val speedIntervalMs: Long,
+    val realtimeGapMs: Long,
+    val radioIntervalMs: Long,
+    val alternateIntervalMs: Long,
+) {
+    NORMAL(15 * 60_000L, 10_000L, 10_000L, 5 * 60_000L),
+    POWER_SAVING(60 * 60_000L, 30_000L, 30_000L, 15 * 60_000L),
+    HIGH_MOBILITY(60 * 60_000L, 45_000L, 30_000L, 15 * 60_000L),
+}
+
 internal object MonitorTiming {
     const val SPEED_MIN_INTERVAL_MS = 30_000L
     const val SPEED_CACHE_MS = 15_000L
     const val HEALTHY_RADIO_SPEED_COOLDOWN_MS = 5L * 60_000L
-    const val MIN_PERIODIC_SPEED_INTERVAL_MS = 15L * 60_000L
-    const val HEALTHY_REALTIME_PROBE_MIN_GAP_MS = 10_000L
     private const val DEGRADED_RECHECK_MS = 3_000L
     private const val MIN_BAD_SAMPLE_GAP_MS = 2_500L
     private const val QUOTA_COMPARISON_SETTLE_MS = 7_000L
@@ -31,8 +40,18 @@ internal object MonitorTiming {
     fun shouldReplace(existingDeadline: Long, candidateDeadline: Long): Boolean =
         candidateDeadline < existingDeadline
 
-    fun periodicSpeedIntervalMs(configuredIntervalSeconds: Int): Long =
-        maxOf(configuredIntervalSeconds * 60_000L, MIN_PERIODIC_SPEED_INTERVAL_MS)
+    fun periodicSpeedIntervalMs(
+        configuredIntervalSeconds: Int,
+        mode: ProbeMode = ProbeMode.NORMAL,
+    ): Long = maxOf(configuredIntervalSeconds * 60_000L, mode.speedIntervalMs)
+
+    fun periodicAlternateDue(
+        configuredIntervalSeconds: Int,
+        elapsed: Long,
+        mode: ProbeMode,
+    ): Boolean =
+        mode != ProbeMode.HIGH_MOBILITY &&
+            elapsed >= maxOf(configuredIntervalSeconds * 20_000L, mode.alternateIntervalMs)
 
     fun shouldMeasureSpeed(
         wakeCycle: Boolean,
@@ -46,17 +65,16 @@ internal object MonitorTiming {
         radioQualityPoor: Boolean,
         latencyThresholdMs: Int,
         recentHealthySpeed: Boolean,
+        mode: ProbeMode = ProbeMode.NORMAL,
     ): Boolean {
         if (
             wakeCycle || !hasCellularNetwork || latencyProbeFailed || latencyMs == null || !speedDue
         )
             return false
+        if (forceDeepProbe || latencyMs > latencyThresholdMs * 2L / 3L) return true
+        if (mode == ProbeMode.HIGH_MOBILITY) return false
         // 無線品質だけが悪化した場合に限り、直近の良好な実測値をもとに再測定を控える。
-        return forceDeepProbe ||
-            weakSignal ||
-            latencyMs > latencyThresholdMs * 2L / 3L ||
-            periodicSpeedDue ||
-            (radioQualityPoor && !recentHealthySpeed)
+        return weakSignal || periodicSpeedDue || (radioQualityPoor && !recentHealthySpeed)
     }
 
     fun shouldScheduleWakeFollowUp(
@@ -79,13 +97,13 @@ internal object MonitorTiming {
         lastHealthyProbeAtElapsed: Long,
         nowElapsed: Long,
         badSamples: Int,
+        mode: ProbeMode = ProbeMode.NORMAL,
     ): Long {
         if (!isNoisyTrigger || badSamples > 0 || lastHealthyProbeAtElapsed <= 0L) return baseDelayMs
         val minGap =
-            minOf(
-                configuredIntervalMs.coerceAtLeast(baseDelayMs),
-                HEALTHY_REALTIME_PROBE_MIN_GAP_MS,
-            )
+            if (mode == ProbeMode.NORMAL)
+                minOf(configuredIntervalMs.coerceAtLeast(baseDelayMs), mode.realtimeGapMs)
+            else mode.realtimeGapMs
         val elapsed = (nowElapsed - lastHealthyProbeAtElapsed).coerceAtLeast(0L)
         return if (elapsed >= minGap) baseDelayMs else maxOf(baseDelayMs, minGap - elapsed)
     }

@@ -140,6 +140,12 @@ data class RadioField(
     @StringRes val labelRes: Int? = null,
 )
 
+enum class PowerSavingTarget(@StringRes val labelRes: Int) {
+    ALL_ACTIVE(R.string.power_target_all),
+    DATA_ONLY(R.string.power_target_data),
+    NON_DATA_ONLY(R.string.power_target_other),
+}
+
 data class MonitorConfig(
     val enabled: Boolean = false,
     val followVoice: Boolean = false,
@@ -157,8 +163,16 @@ data class MonitorConfig(
     val weakSignalDbm: Int = -114,
     val consecutiveFailures: Int = 3,
     val cooldownMinutes: Int = 5,
+    val powerSavingEnabled: Boolean = false,
+    val powerSavingOnWifi: Boolean = true,
+    val powerSavingOnScreenOff: Boolean = true,
+    val powerSavingOnHighMobility: Boolean = true,
+    val powerSavingOnLowBattery: Boolean = true,
+    val powerSavingReduceProbes: Boolean = true,
+    val powerSavingMobilityThreshold: Int = 3,
+    val powerSavingTarget: PowerSavingTarget = PowerSavingTarget.ALL_ACTIVE,
 ) {
-    fun needsService(): Boolean = enabled || wifiRestoreEnabled
+    fun needsService(): Boolean = enabled || wifiRestoreEnabled || powerSavingEnabled
 }
 
 data class AppSnapshot(
@@ -172,6 +186,10 @@ data class AppSnapshot(
     val backendChecked: Boolean = false,
     val supportedRoles: Set<SimRole> = emptySet(),
     val monitorRunning: Boolean = false,
+    val powerSavingActive: Boolean = false,
+    val powerSavingStatus: String = "",
+    val powerSavingRestrictedSubIds: Set<Int> = emptySet(),
+    val powerSavingHighMobility: Boolean = false,
     val status: String = "",
     val lastLatencyMs: Long? = null,
     val lastSpeedKbps: Long? = null,

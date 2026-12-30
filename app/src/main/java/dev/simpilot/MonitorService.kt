@@ -27,7 +27,14 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.telecom.TelecomManager
+import android.telephony.AccessNetworkConstants
+import android.telephony.CellIdentityLte
+import android.telephony.CellIdentityNr
+import android.telephony.CellInfo
+import android.telephony.NetworkRegistrationInfo
+import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -55,6 +62,54 @@ class MonitorService : Service() {
     private val disconnectWorker = BackgroundExecutors.serial("SimPilotDisconnect", daemon = true)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var prefs: AppPreferences
+    private lateinit var powerSaving: PowerSavingController
+    @Volatile private var stopAfterRestore = false
+    private var lastNotificationMessage: String? = null
+    private val powerSavingScreenOffRunnable = Runnable {
+        if (!powerManager.isInteractive && !stopped.get()) {
+            powerSaving.screenOffAfterGrace = true
+            requestPowerSaving()
+        }
+    }
+    private val batteryReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                if (prefs.load().powerSavingOnLowBattery) requestPowerSaving()
+            }
+        }
+
+    private fun requestPowerSaving() {
+        if (prefs.load().powerSavingEnabled || prefs.hasPowerSavingSavedMasks())
+            powerSaving.request()
+    }
+
+    private fun onPowerSavingSynced(status: String) {
+        if (stopped.get()) return
+        val config = prefs.load()
+        if (stopAfterRestore && !config.powerSavingEnabled && !prefs.hasPowerSavingSavedMasks()) {
+            stopSelf()
+            return
+        }
+        val message =
+            when {
+                stopAfterRestore -> status
+                config.powerSavingEnabled && !config.enabled && !config.wifiRestoreEnabled ->
+                    getString(R.string.power_running, status)
+                else -> null
+            }
+        if (message != null) AppState.update { it.copy(status = message) }
+        val notificationText =
+            message
+                ?: if (config.powerSavingEnabled) status else getString(R.string.monitor_background)
+        if (notificationText != lastNotificationMessage) {
+            startAsForeground(notificationText)
+            lastNotificationMessage = notificationText
+        }
+    }
+
+    private fun probeMode(config: MonitorConfig = prefs.load()) =
+        PowerSavingPolicy.probes(config, AppState.current().powerSavingHighMobility)
+
     private lateinit var switchAudit: SwitchAudit
     private lateinit var sims: SimRepository
     private lateinit var connectivity: ConnectivityManager
@@ -95,8 +150,8 @@ class MonitorService : Service() {
     private var lastPeriodicAlternateProbeAtElapsed = 0L
     private var lastRadioRefreshAtElapsed = 0L
     private var lastRadioTopology: Map<Int, String> = emptyMap()
-    @Volatile private var lastServingTopology: Map<Int, String> = emptyMap()
-    private val servingCellChangeHistory = ConcurrentHashMap<Int, java.util.ArrayDeque<Long>>()
+    private val servingCellChangeHistory = ServingCellChangeHistory()
+    private val registrationHistory = ServingCellChangeHistory()
     private val alternateProbeCache = mutableMapOf<Int, TimedQualitySample>()
     private val usageCache = ConcurrentHashMap<Int, TimedUsage>()
     private val controlState = SwitchControlState()
@@ -140,12 +195,14 @@ class MonitorService : Service() {
             override fun onAvailable(network: Network) {
                 // 前の回線の状態を引き継がず、直後の onCapabilitiesChanged で通信方式を確定する。
                 onWifi = false
+                requestPowerSaving()
                 requestRealtimeCheck("network_available", 250)
             }
 
             override fun onLost(network: Network) {
                 onWifi = false
                 defaultCapabilityEvents.lost(network)
+                requestPowerSaving()
                 requestRealtimeCheck("network_lost", 250)
             }
 
@@ -156,7 +213,10 @@ class MonitorService : Service() {
                 val wifiActive =
                     networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 // 同じ既定回線のまま通信方式が変わった場合も、直近の測定による再確認の延期を避ける。
-                if (wifiActive != onWifi) lastHealthyProbeAtElapsed = 0L
+                if (wifiActive != onWifi) {
+                    lastHealthyProbeAtElapsed = 0L
+                    requestPowerSaving()
+                }
                 onWifi = wifiActive
                 if (defaultCapabilityEvents.changed(network, networkCapabilities))
                     requestRealtimeCheck("network_capabilities", 250)
@@ -189,12 +249,18 @@ class MonitorService : Service() {
             override fun onSubscriptionsChanged() {
                 lastHealthyProbeAtElapsed = 0L
                 resetDirectAlternateFailures()
+                requestPowerSaving()
                 requestRealtimeCheck("active_subscriptions", 200)
             }
         }
     private val defaultSubscriptionReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent?) {
+                if (intent?.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
+                    // 消灯中や復元専用の起動時は通常の通話コールバックが停止している。
+                    if (!powerManager.isInteractive || stopAfterRestore) requestPowerSaving()
+                    return
+                }
                 lastHealthyProbeAtElapsed = 0L
                 DiagnosticLog.info(
                     this@MonitorService,
@@ -202,6 +268,7 @@ class MonitorService : Service() {
                     getString(R.string.log_subscription_event),
                     mapOf("action" to intent?.action),
                 )
+                requestPowerSaving()
                 requestRealtimeCheck("default_subscription", 150)
             }
         }
@@ -224,6 +291,7 @@ class MonitorService : Service() {
                         "forceCheck" to forceCheck,
                     ),
                 )
+                requestPowerSaving()
                 if (forceCheck) scheduleNext(0, forceDeepProbe = true)
             }
         }
@@ -233,6 +301,13 @@ class MonitorService : Service() {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
                         if (powerManager.isInteractive) return
+                        mainHandler.removeCallbacks(powerSavingScreenOffRunnable)
+                        powerSaving.screenOffAfterGrace = false
+                        if (prefs.load().powerSavingEnabled && prefs.load().powerSavingOnScreenOff)
+                            mainHandler.postDelayed(
+                                powerSavingScreenOffRunnable,
+                                PowerSavingPolicy.SCREEN_OFF_GRACE_MS,
+                            )
                         cancelScheduledCycle()
                         cancelActiveProbe()
                         forceDeepProbeRequested.set(false)
@@ -251,6 +326,10 @@ class MonitorService : Service() {
                     Intent.ACTION_SCREEN_ON -> {
                         if (!powerManager.isInteractive) return
                         lastHealthyProbeAtElapsed = 0L
+                        mainHandler.removeCallbacks(powerSavingScreenOffRunnable)
+                        powerSaving.screenOffAfterGrace = false
+                        if (prefs.load().powerSavingEnabled || prefs.hasPowerSavingSavedMasks())
+                            powerSaving.request(immediateRestore = true)
                         lastWakeAtElapsed.set(SystemClock.elapsedRealtime())
                         sims.resume()
                         DiagnosticLog.info(
@@ -265,6 +344,7 @@ class MonitorService : Service() {
         }
     private val shizukuReceivedListener = Shizuku.OnBinderReceivedListener {
         backendInfo = null
+        requestPowerSaving()
         DiagnosticLog.info(this, "shizuku_available", getString(R.string.log_shizuku_available))
         scheduleNext(0, forceDeepProbe = true)
     }
@@ -278,6 +358,7 @@ class MonitorService : Service() {
                 supportedRoles = emptySet(),
             )
         }
+        requestPowerSaving()
         DiagnosticLog.warn(this, "shizuku_unavailable", getString(R.string.log_shizuku_lost))
         scheduleNext(0)
     }
@@ -306,15 +387,37 @@ class MonitorService : Service() {
         connectivity = getSystemService(ConnectivityManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
         subscriptionManager = getSystemService(SubscriptionManager::class.java)
+        powerSaving =
+            PowerSavingController(
+                this,
+                prefs,
+                ::isWifiActive,
+                ::callState,
+                { id, now ->
+                    listOfNotNull(
+                        servingCellChangeHistory.recent(id, now),
+                        registrationHistory.recent(id, now),
+                    )
+                },
+                ::onPowerSavingSynced,
+            )
         sims =
-            SimRepository(this, mainExecutor) { event, subId ->
+            SimRepository(this, mainExecutor, ::recordRegistrationChange) { event, subId ->
+                if (event == "call_state") requestPowerSaving()
                 if (event == "call_state" && !callState().allowsSwitch) {
                     interruptedByCall = true
                     cancelActiveProbe()
                 }
                 requestRealtimeCheck(event, 300, mapOf("subId" to subId))
             }
-        if (!powerManager.isInteractive) sims.pause()
+        if (!powerManager.isInteractive) {
+            sims.pause()
+            if (prefs.load().powerSavingEnabled)
+                mainHandler.postDelayed(
+                    powerSavingScreenOffRunnable,
+                    PowerSavingPolicy.SCREEN_OFF_GRACE_MS,
+                )
+        }
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
             .onSuccess { networkCallbackRegistered = true }
             .onFailure {
@@ -365,6 +468,7 @@ class MonitorService : Service() {
             this,
             defaultSubscriptionReceiver,
             IntentFilter().apply {
+                addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
                 addAction(SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
                 addAction(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED)
                 addAction(ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED)
@@ -392,6 +496,19 @@ class MonitorService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         screenReceiverRegistered = true
+        ContextCompat.registerReceiver(
+            this,
+            batteryReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_BATTERY_LOW)
+                addAction(Intent.ACTION_BATTERY_OKAY)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        if (!prefs.load().powerSavingEnabled && prefs.hasPowerSavingSavedMasks())
+            powerSaving.request(immediateRestore = true)
         runCatching {
             DEFAULT_SETTING_KEYS.forEach { key ->
                 contentResolver.registerContentObserver(
@@ -444,20 +561,53 @@ class MonitorService : Service() {
                 "startId" to startId,
             ),
         )
-        when (intent?.action) {
-            ACTION_STOP -> {
-                prefs.updateConfig { it.copy(enabled = false, wifiRestoreEnabled = false) }
-                stopSelf()
-                return START_NOT_STICKY
+        if (intent?.action == ACTION_STOP) {
+            prefs.updateConfig {
+                it.copy(enabled = false, wifiRestoreEnabled = false, powerSavingEnabled = false)
             }
-            ACTION_TEST_NOW -> scheduleNext(0, forceDeepProbe = true)
-            else -> scheduleNext(0)
         }
+        val config = loadConfig()
+        stopAfterRestore =
+            !config.powerSavingEnabled &&
+                (intent?.getBooleanExtra(EXTRA_STOP_AFTER_RESTORE, false) == true ||
+                    (!config.needsService() && intent?.action != ACTION_TEST_NOW))
+        if (stopAfterRestore) {
+            cancelScheduledCycle()
+            cancelActiveProbe()
+            forceDeepProbeRequested.set(false)
+            mainHandler.removeCallbacks(powerSavingScreenOffRunnable)
+            powerSaving.request(immediateRestore = true)
+            return START_STICKY
+        }
+        if (
+            config.powerSavingEnabled &&
+                config.powerSavingOnScreenOff &&
+                !powerManager.isInteractive &&
+                !powerSaving.screenOffAfterGrace &&
+                !mainHandler.hasCallbacks(powerSavingScreenOffRunnable)
+        )
+            mainHandler.postDelayed(
+                powerSavingScreenOffRunnable,
+                PowerSavingPolicy.SCREEN_OFF_GRACE_MS,
+            )
+        when (intent?.action) {
+            ACTION_SYNC_POWER_SAVING,
+            ACTION_RESTORE_POWER_SAVING ->
+                powerSaving.request(immediateRestore = !config.powerSavingEnabled)
+            else -> requestPowerSaving()
+        }
+        scheduleNext(
+            0,
+            forceDeepProbe =
+                intent?.action == ACTION_TEST_NOW ||
+                    intent?.getBooleanExtra(EXTRA_FORCE_CHECK, false) == true,
+        )
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopped.set(true)
+        powerSaving.close()
         cancelActiveProbe()
         probeRunner.shutdown()
         disconnectWorker.shutdown()
@@ -478,6 +628,7 @@ class MonitorService : Service() {
         if (settingsObserverRegistered)
             runCatching { contentResolver.unregisterContentObserver(defaultSettingsObserver) }
         if (unlockReceiverRegistered) runCatching { unregisterReceiver(unlockReceiver) }
+        unregisterReceiver(batteryReceiver)
         if (screenReceiverRegistered) runCatching { unregisterReceiver(screenReceiver) }
         runCatching { unregisterReceiver(defaultSubscriptionReceiver) }
         if (shizukuListenersRegistered) {
@@ -525,6 +676,7 @@ class MonitorService : Service() {
                 baseDelayMs = delayMs,
                 configuredIntervalMs = configuredIntervalMs,
                 lastHealthyProbeAtElapsed = lastHealthyProbeAtElapsed,
+                mode = probeMode(),
                 nowElapsed = nowElapsed,
                 badSamples = badSamples,
             )
@@ -547,7 +699,7 @@ class MonitorService : Service() {
     private fun scheduleNext(delayMs: Long, forceDeepProbe: Boolean = false) {
         val safeDelay = delayMs.coerceAtLeast(0L)
         mainHandler.post {
-            if (stopped.get()) return@post
+            if (stopped.get() || stopAfterRestore) return@post
             if (!powerManager.isInteractive) {
                 cancelScheduledCycle()
                 return@post
@@ -618,7 +770,10 @@ class MonitorService : Service() {
 
     // 消灯後すぐに画面が復帰した場合も、進行中だった測定は次の監視周期に持ち越さない。
     private fun cycleInterrupted(): Boolean =
-        stopped.get() || !powerManager.isInteractive || lastWakeAtElapsed.get() != null
+        stopped.get() ||
+            stopAfterRestore ||
+            !powerManager.isInteractive ||
+            lastWakeAtElapsed.get() != null
 
     private fun recoverPendingSwitch(): Boolean {
         if (prefs.pendingTransaction() == null) return true
@@ -642,7 +797,8 @@ class MonitorService : Service() {
     }
 
     private fun runCycle(forceDeepProbe: Boolean) {
-        if (stopped.get()) return
+        if (stopped.get() || stopAfterRestore) return
+        requestPowerSaving()
         interruptedByCall = false
         if (!recoverPendingSwitch()) {
             finishCycle(getString(R.string.monitor_restore_failed), loadConfig())
@@ -660,7 +816,12 @@ class MonitorService : Service() {
         val config = loadConfig()
         autoSwitchEnabled = config.enabled
         if (!config.needsService() && !forceDeepProbe) {
-            stopSelf()
+            mainHandler.post {
+                if (!prefs.load().needsService() && !stopped.get()) {
+                    stopAfterRestore = true
+                    powerSaving.request(immediateRestore = true)
+                }
+            }
             return
         }
         if (!powerManager.isInteractive) return
@@ -671,6 +832,7 @@ class MonitorService : Service() {
             lastHealthyProbeAtElapsed = 0L
             lastActiveSubIds = activeSubIds
             speedCache.retain(activeSubIds)
+            registrationHistory.retain(activeSubIds)
             controlState.clearCandidateBackoffs()
             alternateProbeCache.clear()
         }
@@ -768,6 +930,41 @@ class MonitorService : Service() {
             "cycle force=$forceDeepProbe active=$active wifi=$wifiActive " +
                 "cellular=${activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)} lines=${lines.map { it.subId }}",
         )
+        val watchMobility =
+            config.powerSavingEnabled &&
+                (config.powerSavingOnHighMobility ||
+                    (config.enabled && config.powerSavingReduceProbes))
+        val mode = probeMode(config)
+        if (watchMobility && !wifiActive && lines.isNotEmpty()) {
+            requestRadioRefresh(
+                lines,
+                force =
+                    config.enabled &&
+                        mode == ProbeMode.NORMAL &&
+                        (forceDeepProbe || wakeStartedAtElapsed != null),
+                intervalMs =
+                    if (config.enabled) mode.radioIntervalMs
+                    else ProbeMode.POWER_SAVING.radioIntervalMs,
+            )
+        }
+        if (
+            !config.enabled &&
+                config.powerSavingEnabled &&
+                !(wifiActive && config.wifiRestoreEnabled)
+        ) {
+            badSamples = 0
+            finishCycle(
+                getString(
+                    R.string.power_running,
+                    AppState.current().powerSavingStatus.ifBlank {
+                        getString(R.string.monitor_preparing)
+                    },
+                ),
+                config,
+                wifiStable = wifiActive,
+            )
+            return
+        }
         if (wifiActive) {
             badSamples = 0
             if (!config.wifiRestoreEnabled) {
@@ -830,7 +1027,12 @@ class MonitorService : Service() {
             finishCycle(getString(R.string.monitor_auto_standby, lines.size), config)
             return
         }
-        requestRadioRefresh(lines, force = forceDeepProbe || wakeStartedAtElapsed != null)
+        if (!watchMobility)
+            requestRadioRefresh(
+                lines,
+                force = forceDeepProbe || wakeStartedAtElapsed != null,
+                intervalMs = mode.radioIntervalMs,
+            )
 
         val dataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
         val current = lines.firstOrNull { it.subId == dataSubId }
@@ -908,11 +1110,12 @@ class MonitorService : Service() {
             current.radio?.let {
                 AutoSwitchDecider.radioQualityPenalty(it.rsrqDb, it.sinrDb) >= 12
             } == true || currentIntelligence.poor
+        val speedMode = probeMode(config)
         val periodicSpeedDue =
             speedCache.due(
                 dataSubId,
                 nowElapsed,
-                MonitorTiming.periodicSpeedIntervalMs(config.intervalSeconds),
+                MonitorTiming.periodicSpeedIntervalMs(config.intervalSeconds, speedMode),
             )
         val speedProbeAttempted =
             MonitorTiming.shouldMeasureSpeed(
@@ -922,6 +1125,7 @@ class MonitorService : Service() {
                 latencyProbeFailed = latencyProbeFailed,
                 speedDue = speedDue,
                 periodicSpeedDue = periodicSpeedDue,
+                mode = speedMode,
                 forceDeepProbe = forceDeepProbe,
                 weakSignal = weakSignal,
                 radioQualityPoor = radioQualityPoor,
@@ -1111,8 +1315,11 @@ class MonitorService : Service() {
         val alternateProbeStarted = SystemClock.elapsedRealtime()
         val candidateProbe = alternate?.let { candidate ->
             val periodicAlternateDue =
-                nowElapsed - lastPeriodicAlternateProbeAtElapsed >=
-                    maxOf(config.intervalSeconds * 20_000L, MIN_PERIODIC_ALTERNATE_INTERVAL_MS)
+                MonitorTiming.periodicAlternateDue(
+                    config.intervalSeconds,
+                    nowElapsed - lastPeriodicAlternateProbeAtElapsed,
+                    probeMode(config),
+                )
             val shouldProbe =
                 countsAsDegradedSample || forceDeepProbe || periodicAlternateDue || quotaProbeDue
             if (periodicAlternateDue) lastPeriodicAlternateProbeAtElapsed = nowElapsed
@@ -1578,16 +1785,24 @@ class MonitorService : Service() {
         key: DecisionKey? = null,
         wifiStable: Boolean = false,
     ) {
-        if (stopped.get()) return
+        if (stopped.get() || stopAfterRestore) return
         val nextCheckMs =
-            MonitorTiming.nextDelayMs(
-                configuredIntervalMs = config.intervalSeconds * 1_000L,
-                enabled = config.enabled,
-                badSamples = badSamples,
-                requiredBadSamples = config.consecutiveFailures,
-                wifiRestoreOnly = !config.enabled && config.wifiRestoreEnabled,
-                wifiStable = wifiStable,
+            if (
+                !config.enabled &&
+                    config.powerSavingEnabled &&
+                    config.powerSavingOnHighMobility &&
+                    !onWifi
             )
+                ProbeMode.POWER_SAVING.radioIntervalMs
+            else
+                MonitorTiming.nextDelayMs(
+                    configuredIntervalMs = config.intervalSeconds * 1_000L,
+                    enabled = config.enabled,
+                    badSamples = badSamples,
+                    requiredBadSamples = config.consecutiveFailures,
+                    wifiRestoreOnly = !config.enabled && config.wifiRestoreEnabled,
+                    wifiStable = wifiStable,
+                )
         val ready = ShizukuBridge.isReady()
         val granted = ready && ShizukuBridge.isGranted()
         val logDecision = decisionLogGate.evaluate(key ?: message, SystemClock.elapsedRealtime())
@@ -2397,10 +2612,11 @@ class MonitorService : Service() {
         }
     }
 
-    private fun requestRadioRefresh(lines: List<SimLine>, force: Boolean) {
+    private fun requestRadioRefresh(lines: List<SimLine>, force: Boolean, intervalMs: Long) {
         if (!sims.canReadRadioDetails()) return
         val now = SystemClock.elapsedRealtime()
-        if (!force && now - lastRadioRefreshAtElapsed < RADIO_REFRESH_INTERVAL_MS) return
+        if (!force && lastRadioRefreshAtElapsed > 0 && now - lastRadioRefreshAtElapsed < intervalMs)
+            return
         if (!radioRefreshInFlight.compareAndSet(false, true)) return
         lastRadioRefreshAtElapsed = now
         val activeSubIds = lines.mapTo(linkedSetOf()) { it.subId }
@@ -2436,10 +2652,15 @@ class MonitorService : Service() {
                         .toMap()
                 val logNow = SystemClock.elapsedRealtime()
                 val topology = radios.mapValues { (_, radio) -> radio.topologyKey() }
-                recordServingTopologyChanges(
-                    radios.mapValues { (_, radio) -> radio.servingTopologyKey() },
-                    logNow,
-                )
+                servingCellChangeHistory.retain(radios.keys)
+                val config = prefs.load()
+                var detected = false
+                radios.forEach { (id, radio) ->
+                    val count =
+                        servingCellChangeHistory.record(id, radio.servingTopologyKey(), logNow)
+                    if (count >= config.powerSavingMobilityThreshold) detected = true
+                }
+                if (config.powerSavingEnabled && detected) requestPowerSaving()
                 radioSnapshotLogGates.keys.retainAll(radios.keys)
                 radios.forEach { (subId, radio) ->
                     val topologyChanged = topology[subId] != lastRadioTopology[subId]
@@ -2465,7 +2686,7 @@ class MonitorService : Service() {
                         "radio_snapshot",
                         getString(R.string.log_radio_snapshot),
                         mapOf(
-                            "source" to "monitor_10s",
+                            "source" to "monitor_${intervalMs / 1_000}s",
                             "subId" to subId,
                             "name" to refreshedLines[subId]?.title,
                             "durationMs" to (logNow - started),
@@ -2543,37 +2764,39 @@ class MonitorService : Service() {
         }
     }
 
-    private fun recordServingTopologyChanges(next: Map<Int, String>, now: Long) {
-        val previous = lastServingTopology
-        lastServingTopology = next
-        next.forEach { (subId, key) ->
-            val old = previous[subId]
-            if (old != null && old != key) {
-                val history =
-                    servingCellChangeHistory.computeIfAbsent(subId) { java.util.ArrayDeque() }
-                synchronized(history) {
-                    history.addLast(now)
-                    trimServingCellHistory(history, now)
+    // 30秒間隔の定期取得の合間も、既存の電話サービス通知で取得できた接続セルを数える。
+    @Suppress("DEPRECATION")
+    private fun recordRegistrationChange(subId: Int, state: ServiceState) {
+        val config = prefs.load()
+        if (
+            !config.powerSavingEnabled ||
+                onWifi ||
+                !powerManager.isInteractive ||
+                !(config.powerSavingOnHighMobility || config.powerSavingReduceProbes)
+        )
+            return
+        val cell =
+            state.networkRegistrationInfoList
+                .firstOrNull {
+                    it.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
+                        it.domain and NetworkRegistrationInfo.DOMAIN_PS != 0 &&
+                        it.isRegistered
                 }
+                ?.cellIdentity
+        val key =
+            when (cell) {
+                is CellIdentityLte ->
+                    if (cell.ci != CellInfo.UNAVAILABLE) "LTE:${cell.ci}" else return
+                is CellIdentityNr ->
+                    if (cell.nci != CellInfo.UNAVAILABLE_LONG) "NR:${cell.nci}" else return
+                else -> return
             }
-        }
-        servingCellChangeHistory.keys
-            .filterNot(next::containsKey)
-            .forEach(servingCellChangeHistory::remove)
+        val count = registrationHistory.record(subId, key, SystemClock.elapsedRealtime())
+        if (count >= config.powerSavingMobilityThreshold) requestPowerSaving()
     }
 
-    private fun recentServingCellChanges(subId: Int, now: Long): Int {
-        val history = servingCellChangeHistory[subId] ?: return 0
-        return synchronized(history) {
-            trimServingCellHistory(history, now)
-            history.size
-        }
-    }
-
-    private fun trimServingCellHistory(history: java.util.ArrayDeque<Long>, now: Long) {
-        while (history.isNotEmpty() && now - history.first > SERVING_CELL_HISTORY_MS) history
-            .removeFirst()
-    }
+    private fun recentServingCellChanges(subId: Int, now: Long): Int =
+        servingCellChangeHistory.recent(subId, now)?.count ?: 0
 
     private fun requestDataUsageRefresh(
         lines: List<SimLine>,
@@ -2750,12 +2973,9 @@ class MonitorService : Service() {
         private const val ALTERNATE_REQUEST_TIMEOUT_MS = 2_500L
         private const val ALTERNATE_CACHE_MS = 30_000L
         private const val USAGE_CACHE_MS = 15L * 60_000L
-        private const val RADIO_REFRESH_INTERVAL_MS = 10_000L
-        private const val SERVING_CELL_HISTORY_MS = 2L * 60_000L
         private const val COMPARISON_REASON_QUALITY_RECOVERY = "quality_recovery"
         private const val COMPARISON_REASON_QUOTA_BALANCE = "quota_balance"
         private const val DESTROY_WAIT_MS = 1_500L
-        private const val MIN_PERIODIC_ALTERNATE_INTERVAL_MS = 5L * 60_000L
         private const val WAKE_FOLLOW_UP_DELAY_MS = 1_000L
         private const val REALTIME_TRIGGER_LOG_INTERVAL_MS = 30_000L
         private const val STABLE_LOG_INTERVAL_MS = 10L * 60_000L
@@ -2783,9 +3003,33 @@ class MonitorService : Service() {
         const val ACTION_STOP = "dev.simpilot.STOP"
         const val ACTION_TEST_NOW = "dev.simpilot.TEST_NOW"
 
-        fun start(context: Context, testNow: Boolean = false, reason: String = "unspecified") {
+        const val ACTION_SYNC_POWER_SAVING = "dev.simpilot.SYNC_POWER_SAVING"
+        const val ACTION_RESTORE_POWER_SAVING = "dev.simpilot.RESTORE_POWER_SAVING"
+        private const val EXTRA_STOP_AFTER_RESTORE = "dev.simpilot.extra.STOP_AFTER_RESTORE"
+        private const val EXTRA_FORCE_CHECK = "dev.simpilot.extra.FORCE_CHECK"
+
+        fun restorePowerSavingAndStop(context: Context) {
+            val intent =
+                Intent(context, MonitorService::class.java)
+                    .setAction(ACTION_RESTORE_POWER_SAVING)
+                    .putExtra(EXTRA_STOP_AFTER_RESTORE, true)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun start(
+            context: Context,
+            testNow: Boolean = false,
+            reason: String = "unspecified",
+            restorePowerSaving: Boolean = false,
+        ) {
             val intent = Intent(context, MonitorService::class.java)
-            if (testNow) intent.action = ACTION_TEST_NOW
+            intent.action =
+                when {
+                    restorePowerSaving -> ACTION_RESTORE_POWER_SAVING
+                    testNow -> ACTION_TEST_NOW
+                    else -> ACTION_SYNC_POWER_SAVING
+                }
+            if (testNow) intent.putExtra(EXTRA_FORCE_CHECK, true)
             intent.putExtra(EXTRA_START_REASON, reason)
             ContextCompat.startForegroundService(context, intent)
         }

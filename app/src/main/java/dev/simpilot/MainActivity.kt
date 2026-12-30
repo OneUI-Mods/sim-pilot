@@ -325,6 +325,7 @@ private fun SimPilotApp(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refreshPermissions() }
     var appPage by rememberSaveable { mutableStateOf(AppPage.HOME) }
+    var initialSettingsPage by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
     var appBackProgress by remember { mutableStateOf(0f) }
     var appBackDirection by remember { mutableStateOf(1f) }
     var radioRefreshing by remember { mutableStateOf(false) }
@@ -342,8 +343,14 @@ private fun SimPilotApp(
             repository.refresh()
         }
 
+    LaunchedEffect(phoneGranted, snapshot.shizukuGranted) {
+        val current = preferences.load()
+        if (current.needsService()) MonitorService.start(context, reason = "ui_opened")
+        else if (preferences.hasPowerSavingSavedMasks())
+            MonitorService.restorePowerSavingAndStop(context)
+    }
+
     LaunchedEffect(Unit) {
-        if (preferences.load().needsService()) MonitorService.start(context, reason = "ui_opened")
         val missing = buildList {
             if (
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
@@ -459,13 +466,19 @@ private fun SimPilotApp(
     }
 
     fun persist(change: MonitorConfig.() -> MonitorConfig) {
+        val wasSaving = preferences.load().powerSavingEnabled
         val next = preferences.updateConfig(change)
+        val disabledSaving = wasSaving && !next.powerSavingEnabled
         DiagnosticLog.info(
             context,
             "config_changed",
             resources.getString(R.string.log_config_changed),
             mapOf(
                 "monitorEnabled" to next.enabled,
+                "powerSavingEnabled" to next.powerSavingEnabled,
+                "powerSavingTarget" to next.powerSavingTarget.name,
+                "powerSavingReduceProbes" to next.powerSavingReduceProbes,
+                "powerSavingMobilityThreshold" to next.powerSavingMobilityThreshold,
                 "wifiRestoreEnabled" to next.wifiRestoreEnabled,
                 "wifiDataEnabled" to next.wifiDataEnabled,
                 "wifiDataSubId" to next.wifiDataSubId,
@@ -483,8 +496,16 @@ private fun SimPilotApp(
                 "cooldownMinutes" to next.cooldownMinutes,
             ),
         )
-        if (next.needsService()) MonitorService.start(context, reason = "config_changed")
-        else MonitorService.stop(context)
+        when {
+            next.needsService() ->
+                MonitorService.start(
+                    context,
+                    reason = if (disabledSaving) "power_saving_disabled" else "config_changed",
+                )
+            preferences.hasPowerSavingSavedMasks() || disabledSaving ->
+                MonitorService.restorePowerSavingAndStop(context)
+            else -> MonitorService.stop(context)
+        }
     }
 
     fun persistPlans(next: List<SimPlanConfig>) {
@@ -698,6 +719,12 @@ private fun SimPilotApp(
                                 )
                             }
                             item {
+                                PowerSavingCard(config, snapshot, ::persist) {
+                                    initialSettingsPage = SettingsPage.POWER_SAVING
+                                    appPage = AppPage.SETTINGS
+                                }
+                            }
+                            item {
                                 Text(
                                     stringResource(R.string.default_sim),
                                     style = MaterialTheme.typography.titleLarge,
@@ -812,6 +839,8 @@ private fun SimPilotApp(
                         )
                     AppPage.SETTINGS ->
                         SettingsPageScreen(
+                            initialPage = initialSettingsPage,
+                            snapshot = snapshot,
                             dynamicColor = dynamicColor,
                             onDynamicColorChange = onDynamicColorChange,
                             config = config,
@@ -827,7 +856,10 @@ private fun SimPilotApp(
             }
             AppNavigationBar(
                 selected = appPage,
-                onSelected = { appPage = it },
+                onSelected = {
+                    initialSettingsPage = SettingsPage.HOME
+                    appPage = it
+                },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -918,7 +950,8 @@ private fun Hero(
                         Modifier.size(10.dp)
                             .clip(CircleShape)
                             .background(
-                                if (config.enabled && snapshot.monitorRunning) Color(0xFF80FFDA)
+                                if (config.needsService() && snapshot.monitorRunning)
+                                    Color(0xFF80FFDA)
                                 else colors.onPrimary.copy(.5f),
                             ),
                     )
@@ -1061,6 +1094,127 @@ private fun AutoCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PowerSavingCard(
+    config: MonitorConfig,
+    snapshot: AppSnapshot,
+    onChange: (MonitorConfig.() -> MonitorConfig) -> Unit,
+    onDetails: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val container by
+        animateColorAsState(
+            if (config.powerSavingEnabled) colors.tertiaryContainer
+            else colors.surfaceContainerHigh,
+            label = "powerSavingColor",
+        )
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        shape = RoundedCornerShape(24.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_bolt), null)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        stringResource(R.string.power_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        snapshot.powerSavingStatus.ifBlank {
+                            stringResource(
+                                if (config.powerSavingEnabled) R.string.monitor_preparing
+                                else R.string.power_off,
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(config.powerSavingEnabled, { onChange { copy(powerSavingEnabled = it) } })
+            }
+            if (onDetails != null) {
+                FilledTonalButton(onClick = onDetails, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.power_details))
+                    Spacer(Modifier.width(8.dp))
+                    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PowerSavingSettings(
+    config: MonitorConfig,
+    onChange: (MonitorConfig.() -> MonitorConfig) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FollowSwitch(stringResource(R.string.power_wifi), config.powerSavingOnWifi) {
+                onChange { copy(powerSavingOnWifi = it) }
+            }
+            FollowSwitch(stringResource(R.string.power_screen), config.powerSavingOnScreenOff) {
+                onChange { copy(powerSavingOnScreenOff = it) }
+            }
+            FollowSwitch(
+                stringResource(R.string.power_mobility),
+                config.powerSavingOnHighMobility,
+            ) {
+                onChange { copy(powerSavingOnHighMobility = it) }
+            }
+            FollowSwitch(
+                stringResource(R.string.power_battery, 20),
+                config.powerSavingOnLowBattery,
+            ) {
+                onChange { copy(powerSavingOnLowBattery = it) }
+            }
+            HorizontalDivider()
+            FollowSwitch(stringResource(R.string.power_reduce), config.powerSavingReduceProbes) {
+                onChange { copy(powerSavingReduceProbes = it) }
+            }
+            Text(
+                stringResource(R.string.power_reduce_detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SettingSlider(
+                stringResource(R.string.power_threshold),
+                { stringResource(R.string.unit_count, it) },
+                config.powerSavingMobilityThreshold.toFloat(),
+                2f..6f,
+                3,
+            ) {
+                onChange { copy(powerSavingMobilityThreshold = it) }
+            }
+            HorizontalDivider()
+            Text(
+                stringResource(R.string.power_target),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PowerSavingTarget.entries.forEach { target ->
+                    FilterChip(
+                        selected = config.powerSavingTarget == target,
+                        onClick = { onChange { copy(powerSavingTarget = target) } },
+                        label = { Text(stringResource(target.labelRes)) },
+                    )
+                }
             }
         }
     }
@@ -1613,6 +1767,8 @@ private fun RadioDetailRow(label: String, value: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsPageScreen(
+    initialPage: SettingsPage,
+    snapshot: AppSnapshot,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     config: MonitorConfig,
@@ -1625,7 +1781,7 @@ private fun SettingsPageScreen(
     onPlansChange: (List<SimPlanConfig>) -> Unit,
 ) {
     val context = LocalContext.current
-    var page by rememberSaveable { mutableStateOf(SettingsPage.HOME) }
+    var page by rememberSaveable { mutableStateOf(initialPage) }
     var selectedLicense by rememberSaveable { mutableStateOf<String?>(null) }
     fun back() {
         if (page == SettingsPage.LICENSES && selectedLicense != null) {
@@ -1729,6 +1885,15 @@ private fun SettingsPageScreen(
                         }
                         item {
                             SettingsCategory(
+                                R.drawable.ic_bolt,
+                                stringResource(R.string.power_saving),
+                                stringResource(R.string.power_summary),
+                            ) {
+                                page = SettingsPage.POWER_SAVING
+                            }
+                        }
+                        item {
+                            SettingsCategory(
                                 R.drawable.ic_wifi,
                                 stringResource(R.string.settings_wifi),
                                 stringResource(R.string.settings_wifi_summary),
@@ -1775,6 +1940,24 @@ private fun SettingsPageScreen(
                                 stringResource(R.string.catalog_summary, licenseEntries.size),
                             ) {
                                 page = SettingsPage.LICENSES
+                            }
+                        }
+                    }
+                    SettingsPage.POWER_SAVING -> {
+                        item {
+                            SettingsPageHeader(stringResource(R.string.power_saving)) {
+                                page = SettingsPage.HOME
+                            }
+                        }
+                        item { PowerSavingCard(config, snapshot, onChange) }
+                        item { PowerSavingSettings(config, onChange) }
+                        item {
+                            Card(shape = RoundedCornerShape(22.dp)) {
+                                Text(
+                                    stringResource(R.string.power_explanation),
+                                    Modifier.padding(18.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
                             }
                         }
                     }
@@ -1967,6 +2150,7 @@ private fun SettingsPageScreen(
 
 private enum class SettingsPage {
     HOME,
+    POWER_SAVING,
     WIFI,
     QUALITY,
     DATA_PLANS,

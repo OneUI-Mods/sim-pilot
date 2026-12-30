@@ -224,6 +224,7 @@ class MonitorTimingTest {
         weakSignal: Boolean = false,
         radioQualityPoor: Boolean = true,
         recentHealthySpeed: Boolean = true,
+        mode: ProbeMode = ProbeMode.NORMAL,
     ): Boolean =
         MonitorTiming.shouldMeasureSpeed(
             wakeCycle = wakeCycle,
@@ -237,6 +238,7 @@ class MonitorTimingTest {
             radioQualityPoor = radioQualityPoor,
             latencyThresholdMs = 1_200,
             recentHealthySpeed = recentHealthySpeed,
+            mode = mode,
         )
 
     @Test
@@ -357,5 +359,57 @@ class MonitorTimingTest {
         assertTrue(cache.isRecentHealthySpeed(2, 91_000, 5_000))
         cache.retain(setOf(1))
         assertFalse(cache.isRecentHealthySpeed(2, 91_000, 5_000))
+    }
+
+    @Test
+    fun savingRequiresBothSwitchesAndKeepsCustomLongIntervals() {
+        val config = MonitorConfig(powerSavingEnabled = true)
+        assertEquals(ProbeMode.NORMAL, PowerSavingPolicy.probes(MonitorConfig(), true))
+        assertEquals(
+            ProbeMode.NORMAL,
+            PowerSavingPolicy.probes(config.copy(powerSavingReduceProbes = false), true),
+        )
+        val saving = PowerSavingPolicy.probes(config, false)
+        val moving = PowerSavingPolicy.probes(config, true)
+        assertEquals(ProbeMode.POWER_SAVING, saving)
+        assertEquals(ProbeMode.HIGH_MOBILITY, moving)
+        assertEquals(10_000L, ProbeMode.NORMAL.radioIntervalMs)
+        assertEquals(30_000L, saving.radioIntervalMs)
+        assertEquals(30_000L, moving.radioIntervalMs)
+        assertEquals(3_600_000L, MonitorTiming.periodicSpeedIntervalMs(15, saving))
+        assertEquals(7_200_000L, MonitorTiming.periodicSpeedIntervalMs(120, saving))
+        assertTrue(MonitorTiming.periodicAlternateDue(15, 300_000L, ProbeMode.NORMAL))
+        assertFalse(MonitorTiming.periodicAlternateDue(15, 899_999L, saving))
+        assertTrue(MonitorTiming.periodicAlternateDue(15, 900_000L, saving))
+        assertFalse(MonitorTiming.periodicAlternateDue(15, Long.MAX_VALUE, moving))
+    }
+
+    @Test
+    fun mobilityAllowsSpeedOnlyForLatencyOrForcedTests() {
+        val moving = ProbeMode.HIGH_MOBILITY
+        assertFalse(
+            shouldMeasureSpeed(
+                mode = moving,
+                periodicSpeedDue = true,
+                weakSignal = true,
+                recentHealthySpeed = false,
+            ),
+        )
+        assertTrue(shouldMeasureSpeed(mode = moving, forceDeepProbe = true))
+        assertTrue(shouldMeasureSpeed(mode = moving, latencyMs = 801))
+        assertFalse(shouldMeasureSpeed(mode = moving, latencyMs = 800))
+        assertFalse(shouldMeasureSpeed(mode = moving, forceDeepProbe = true, speedDue = false))
+        assertTrue(shouldMeasureSpeed(mode = ProbeMode.POWER_SAVING, periodicSpeedDue = true))
+    }
+
+    @Test
+    fun savingExtendsOnlyNoisyHealthyCallbackDelays() {
+        fun gap(mode: ProbeMode, bad: Int = 0, noisy: Boolean = true) =
+            MonitorTiming.realtimeTriggerDelayMs(noisy, 250, 15_000, 1_000, 2_000, bad, mode)
+        assertEquals(9_000L, gap(ProbeMode.NORMAL))
+        assertEquals(29_000L, gap(ProbeMode.POWER_SAVING))
+        assertEquals(44_000L, gap(ProbeMode.HIGH_MOBILITY))
+        assertEquals(250L, gap(ProbeMode.HIGH_MOBILITY, bad = 1))
+        assertEquals(250L, gap(ProbeMode.HIGH_MOBILITY, noisy = false))
     }
 }

@@ -21,6 +21,7 @@ import java.util.concurrent.Executor
 class SimRepository(
     private val context: Context,
     private val executor: Executor,
+    private val onRegistrationChanged: ((Int, ServiceState) -> Unit)? = null,
     private val onRadioChanged: ((event: String, subId: Int) -> Unit)? = null,
 ) {
     private val subscriptionManager = context.getSystemService(SubscriptionManager::class.java)
@@ -97,6 +98,7 @@ class SimRepository(
                 next
             }
             publish(subId)
+            onRegistrationChanged?.invoke(subId, serviceState)
             if (stateChanged) onRadioChanged?.invoke("service_state", subId)
         }
 
