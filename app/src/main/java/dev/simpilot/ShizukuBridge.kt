@@ -83,6 +83,22 @@ object ShizukuBridge {
         json.getLong("totalBytes")
     }
 
+    fun servingCells(subIds: Collection<Int>): Result<Map<Int, String>> = runCatching {
+        require(subIds.all { it >= 0 })
+        if (subIds.isEmpty()) return@runCatching emptyMap()
+        requireAccess()
+        val json =
+            JSONObject(ShellUserServiceManager.requireService().servingCells(subIds.toIntArray()))
+        check(json.optBoolean("ok")) { json.optString("error").take(200) }
+        val cells = json.getJSONObject("cells")
+        buildMap {
+            for (id in subIds) {
+                val key = cells.opt(id.toString()) as? String ?: continue
+                if (key.isNotBlank()) put(id, key)
+            }
+        }
+    }
+
     fun getAllowedNetworkTypes(
         subId: Int,
         reason: Int = PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER,

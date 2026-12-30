@@ -9,6 +9,9 @@ internal enum class PowerSavingReason {
 
 internal data class CellChanges(val count: Int, val lastChangeAt: Long)
 
+internal fun MonitorConfig.shouldWatchMobility(): Boolean =
+    powerSavingEnabled && (powerSavingOnHighMobility || (enabled && powerSavingReduceProbes))
+
 internal data class PowerSavingInput(
     val config: MonitorConfig,
     val now: Long,
@@ -121,6 +124,25 @@ internal class PowerSavingPolicy {
 internal class ServingCellChangeHistory {
     private val last = mutableMapOf<Int, String>()
     private val times = mutableMapOf<Int, ArrayDeque<Long>>()
+
+    fun record(subId: Int, radio: RadioMetrics, now: Long): Int {
+        // 背面移行で識別子が隠れても、直前の有効なセルを比較対象に残す。
+        if (radio.cellId == null && radio.pci == null && radio.areaCode == null) return 0
+        return record(subId, radio.servingTopologyKey(), now)
+    }
+
+    private fun RadioMetrics.servingTopologyKey(): String {
+        val primaryCells = cells.filter { it.connection == "Primary" }
+        if (primaryCells.isEmpty()) return "$technology;$bandLabel;$cellId;$areaCode;$pci"
+        return primaryCells.joinToString("|") { cell ->
+            listOf(
+                    cell.technology,
+                    cell.band.joinToString(",") { "${it.key}=${it.value}" },
+                    cell.identity.joinToString(",") { "${it.key}=${it.value}" },
+                )
+                .joinToString(";")
+        }
+    }
 
     @Synchronized
     fun record(subId: Int, key: String, now: Long): Int {

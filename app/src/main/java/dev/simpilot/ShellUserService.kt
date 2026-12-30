@@ -7,6 +7,16 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.telecom.TelecomManager
+import android.telephony.AccessNetworkConstants
+import android.telephony.CellIdentity
+import android.telephony.CellIdentityGsm
+import android.telephony.CellIdentityLte
+import android.telephony.CellIdentityNr
+import android.telephony.CellIdentityWcdma
+import android.telephony.CellInfo
+import android.telephony.NetworkRegistrationInfo
+import android.telephony.ServiceState
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.annotation.Keep
 import java.lang.reflect.InvocationTargetException
@@ -104,6 +114,90 @@ class ShellUserService : IShellService.Stub {
             .getOrDefault(context)
     }
 
+    // app_process では電話サービスの初期化が済んでいないため、Binder を直接使う。
+    private fun phoneBinder(): PowerSavingBinder =
+        powerSavingBinder(
+            SystemServiceHelper.getSystemService("phone"),
+            "com.android.internal.telephony.ITelephony\$Stub",
+        )
+
+    override fun servingCells(subIds: IntArray): String = runCatching {
+        require(subIds.all { it >= 0 })
+        val phone = phoneBinder()
+        val subscriptions by lazy {
+            runCatching {
+                powerSavingBinder(SystemServiceHelper.getSystemService("isub"), ISUB_STUB)
+            }
+                .getOrNull()
+        }
+        val cells = JSONObject()
+        // モデムに更新を要求せず、電話サービスが保持している最新の登録状態だけを読む。
+        for (id in subIds) {
+            val key =
+                phone
+                    .serviceStateForSubscriber(id) { subId ->
+                        subscriptions?.slotIndex(subId) ?: SubscriptionManager.getSlotIndex(subId)
+                    }
+                    ?.servingCellKey() ?: continue
+            cells.put(id.toString(), key)
+        }
+        JSONObject().put("ok", true).put("cells", cells).toString()
+    }
+        .getOrElse { error ->
+            JSONObject()
+                .put("ok", false)
+                .put("error", error.javaClass.simpleName + ": " + error.message.orEmpty())
+                .toString()
+        }
+
+    @Suppress("DEPRECATION")
+    private fun ServiceState.servingCellKey(): String? {
+        val registrations = networkRegistrationInfoList
+        fun keyFor(domain: Int): String? = registrations.firstNotNullOfOrNull { info ->
+            if (
+                info.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
+                    info.domain and domain != 0 &&
+                    info.isRegistered
+            )
+                info.cellIdentity?.servingCellKey()
+            else null
+        }
+        return keyFor(NetworkRegistrationInfo.DOMAIN_PS)
+            ?: keyFor(NetworkRegistrationInfo.DOMAIN_CS)
+    }
+
+    private fun CellIdentity.servingCellKey(): String? =
+        when (this) {
+            is CellIdentityLte ->
+                if (
+                    ci != CellInfo.UNAVAILABLE &&
+                        pci != CellInfo.UNAVAILABLE &&
+                        tac != CellInfo.UNAVAILABLE
+                )
+                    "LTE:$ci:$pci:$tac"
+                else null
+            is CellIdentityNr ->
+                if (
+                    nci != CellInfo.UNAVAILABLE_LONG &&
+                        pci != CellInfo.UNAVAILABLE &&
+                        tac != CellInfo.UNAVAILABLE
+                )
+                    "NR:$nci:$pci:$tac"
+                else null
+            is CellIdentityWcdma ->
+                if (
+                    cid != CellInfo.UNAVAILABLE &&
+                        psc != CellInfo.UNAVAILABLE &&
+                        lac != CellInfo.UNAVAILABLE
+                )
+                    "WCDMA:$cid:$psc:$lac"
+                else null
+            is CellIdentityGsm ->
+                if (cid != CellInfo.UNAVAILABLE && lac != CellInfo.UNAVAILABLE) "GSM:$cid:$lac"
+                else null
+            else -> null
+        }
+
     override fun getAllowedNetworkTypes(subId: Int, reason: Int): String =
         networkTypes(subId, reason, null)
 
@@ -118,13 +212,7 @@ class ShellUserService : IShellService.Stub {
         runCatching {
             require(subId >= 0 && reason == PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER)
             require(requested != 0L)
-            // app_process では電話サービスの初期化が済んでいないため、Binder を直接使う。
-            val phone =
-                powerSavingBinder(
-                    SystemServiceHelper.getSystemService("phone"),
-                    "com.android.internal.telephony.ITelephony\$Stub",
-                )
-            val actual = phone.networkTypes(subId, requested, ::isInCall)
+            val actual = phoneBinder().networkTypes(subId, requested, ::isInCall)
             response.put("bitmask", actual)
             check(PowerSavingPolicy.matchesReadback(requested, actual)) { "mask_mismatch" }
             response.put("ok", true)
@@ -227,6 +315,50 @@ internal class PowerSavingBinder(
     private val proxy: Any,
     private val uid: Int,
 ) {
+    fun slotIndex(subId: Int): Int? {
+        val getter =
+            try {
+                contract.getMethod("getSlotIndex", Int::class.java)
+            } catch (_: NoSuchMethodException) {
+                return null
+            }
+        return invoke(getter, subId) as Int
+    }
+
+    fun serviceStateForSubscriber(subId: Int, resolveSlot: (Int) -> Int): ServiceState? {
+        val slotGetter =
+            try {
+                find(
+                    "getServiceStateForSlot",
+                    2 downTo 0,
+                    Int::class.java,
+                    Boolean::class.java,
+                    Boolean::class.java,
+                )
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+        // スロット版がない端末のみ契約別の API を使う。
+        if (slotGetter != null) {
+            val slot = resolveSlot(subId)
+            if (slot < 0) return null
+            return invoke(slotGetter, slot, false, false) as ServiceState?
+        }
+
+        val name = "getServiceStateForSubscriber"
+        val getter =
+            try {
+                find(name, 2 downTo 1, Int::class.java, Boolean::class.java, Boolean::class.java)
+            } catch (_: NoSuchMethodException) {
+                find(name, 2 downTo 0, Int::class.java)
+            }
+        // 位置情報の取得を辞退する引数がある場合、詳細・概略ともに辞退しない。
+        val state =
+            if (getter.parameterCount >= 4) invoke(getter, subId, false, false)
+            else invoke(getter, subId)
+        return state as ServiceState?
+    }
+
     fun networkTypes(subId: Int, requested: Long?, isInCall: () -> Boolean): Long {
         val reason = PowerSavingPolicy.ALLOWED_NETWORK_TYPES_REASON_POWER
         // 読み戻し用のメソッドを解決できない端末では書き込みを始めない。

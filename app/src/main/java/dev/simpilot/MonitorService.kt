@@ -57,7 +57,7 @@ import rikka.shizuku.Shizuku
 class MonitorService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val usageWorker = BackgroundExecutors.serial("SimPilotUsage")
-    private val radioWorker = Executors.newSingleThreadExecutor()
+    private val radioWorker = Executors.newSingleThreadScheduledExecutor()
     private val probeRunner = BoundedProbeRunner()
     private val disconnectWorker = BackgroundExecutors.serial("SimPilotDisconnect", daemon = true)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -152,6 +152,8 @@ class MonitorService : Service() {
     private var lastRadioTopology: Map<Int, String> = emptyMap()
     private val servingCellChangeHistory = ServingCellChangeHistory()
     private val registrationHistory = ServingCellChangeHistory()
+    private val shellCellHistory = ServingCellChangeHistory()
+    private var shellCellRefreshScheduled = false
     private val alternateProbeCache = mutableMapOf<Int, TimedQualitySample>()
     private val usageCache = ConcurrentHashMap<Int, TimedUsage>()
     private val controlState = SwitchControlState()
@@ -159,7 +161,7 @@ class MonitorService : Service() {
     @Volatile private var onWifi = false
     @Volatile private var directAlternateRetryAfterElapsed = 0L
     private var consecutiveDirectAlternateFailures = 0
-    private var lastActiveSubIds = emptySet<Int>()
+    @Volatile private var lastActiveSubIds = emptySet<Int>()
     private var networkCallbackRegistered = false
     private var cellularNetworkCallbackRegistered = false
     private val cellularNetworks = ConcurrentHashMap.newKeySet<Network>()
@@ -183,6 +185,7 @@ class MonitorService : Service() {
     private val stableCycleLogGate = RepeatedStateLogGate(STEADY_GOOD_LOG_INTERVAL_MS)
     private val steadyQualityLogGate = RepeatedStateLogGate(STEADY_GOOD_LOG_INTERVAL_MS)
     private val radioSnapshotLogGates = mutableMapOf<Int, RepeatedStateLogGate>()
+    private val shellCellErrorLogGate = RepeatedStateLogGate(STABLE_LOG_INTERVAL_MS)
     private val decisionLogGate = RepeatedStateLogGate(STABLE_LOG_INTERVAL_MS)
     private val scheduledCycle = Runnable {
         scheduledAtElapsed = Long.MAX_VALUE
@@ -393,12 +396,7 @@ class MonitorService : Service() {
                 prefs,
                 ::isWifiActive,
                 ::callState,
-                { id, now ->
-                    listOfNotNull(
-                        servingCellChangeHistory.recent(id, now),
-                        registrationHistory.recent(id, now),
-                    )
-                },
+                ::cellChanges,
                 ::onPowerSavingSynced,
             )
         sims =
@@ -830,7 +828,10 @@ class MonitorService : Service() {
         val activeSubIds = lines.mapTo(mutableSetOf()) { it.subId }
         if (activeSubIds != lastActiveSubIds) {
             lastHealthyProbeAtElapsed = 0L
-            lastActiveSubIds = activeSubIds
+            synchronized(shellCellHistory) {
+                lastActiveSubIds = activeSubIds
+                shellCellHistory.retain(activeSubIds)
+            }
             speedCache.retain(activeSubIds)
             registrationHistory.retain(activeSubIds)
             controlState.clearCandidateBackoffs()
@@ -930,12 +931,10 @@ class MonitorService : Service() {
             "cycle force=$forceDeepProbe active=$active wifi=$wifiActive " +
                 "cellular=${activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)} lines=${lines.map { it.subId }}",
         )
-        val watchMobility =
-            config.powerSavingEnabled &&
-                (config.powerSavingOnHighMobility ||
-                    (config.enabled && config.powerSavingReduceProbes))
+        val watchMobility = config.shouldWatchMobility()
         val mode = probeMode(config)
         if (watchMobility && !wifiActive && lines.isNotEmpty()) {
+            radioWorker.execute { refreshShellServingCells(lastActiveSubIds) }
             requestRadioRefresh(
                 lines,
                 force =
@@ -1262,7 +1261,8 @@ class MonitorService : Service() {
                 "radioIntelligencePenalty" to sample.radioPenalty,
                 "radioCapacityScore" to sample.radioCapacityScore,
                 "radioConfidence" to sample.radioConfidence,
-                "servingCellChanges2m" to currentIntelligence.recentServingCellChanges,
+                "servingCellChanges2m" to
+                    maxServingCellChanges(dataSubId, SystemClock.elapsedRealtime()),
                 "suppressedSinceLastEntry" to suppressed,
             ) + radioLogFields("radio", current.radio)
 
@@ -1787,22 +1787,16 @@ class MonitorService : Service() {
     ) {
         if (stopped.get() || stopAfterRestore) return
         val nextCheckMs =
-            if (
-                !config.enabled &&
-                    config.powerSavingEnabled &&
-                    config.powerSavingOnHighMobility &&
-                    !onWifi
+            MonitorTiming.nextDelayMs(
+                configuredIntervalMs = config.intervalSeconds * 1_000L,
+                enabled = config.enabled,
+                badSamples = badSamples,
+                requiredBadSamples = config.consecutiveFailures,
+                wifiRestoreOnly = !config.enabled && config.wifiRestoreEnabled,
+                wifiStable = wifiStable,
+                watchMobility =
+                    config.shouldWatchMobility() && !onWifi && powerManager.isInteractive,
             )
-                ProbeMode.POWER_SAVING.radioIntervalMs
-            else
-                MonitorTiming.nextDelayMs(
-                    configuredIntervalMs = config.intervalSeconds * 1_000L,
-                    enabled = config.enabled,
-                    badSamples = badSamples,
-                    requiredBadSamples = config.consecutiveFailures,
-                    wifiRestoreOnly = !config.enabled && config.wifiRestoreEnabled,
-                    wifiStable = wifiStable,
-                )
         val ready = ShizukuBridge.isReady()
         val granted = ready && ShizukuBridge.isGranted()
         val logDecision = decisionLogGate.evaluate(key ?: message, SystemClock.elapsedRealtime())
@@ -2216,7 +2210,8 @@ class MonitorService : Service() {
                 "radioIntelligencePenalty" to intelligence.penalty,
                 "radioCapacityScore" to intelligence.capacityScore,
                 "radioConfidence" to intelligence.confidence,
-                "servingCellChanges2m" to intelligence.recentServingCellChanges,
+                "servingCellChanges2m" to
+                    maxServingCellChanges(line.subId, SystemClock.elapsedRealtime()),
             ) + radioLogFields("radio", line.radio),
         )
         return sample
@@ -2612,6 +2607,64 @@ class MonitorService : Service() {
         }
     }
 
+    // radioWorker 上でのみ予約する。監視周期が長くても、通信測定を増やさずに登録状態を確認する。
+    private fun refreshShellServingCells(activeSubIds: Set<Int>) {
+        if (
+            shellCellRefreshScheduled ||
+                activeSubIds.isEmpty() ||
+                stopped.get() ||
+                stopAfterRestore ||
+                onWifi ||
+                !powerManager.isInteractive
+        )
+            return
+        if (
+            !prefs.load().shouldWatchMobility() ||
+                !ShizukuBridge.isReady() ||
+                !ShizukuBridge.isGranted()
+        )
+            return
+
+        shellCellRefreshScheduled = true
+        radioWorker.schedule(
+            {
+                shellCellRefreshScheduled = false
+                refreshShellServingCells(lastActiveSubIds)
+            },
+            SHELL_CELL_REFRESH_INTERVAL_MS,
+            TimeUnit.MILLISECONDS,
+        )
+
+        val cells =
+            ShizukuBridge.servingCells(activeSubIds).getOrElse { error ->
+                val gate =
+                    shellCellErrorLogGate.evaluate(error.javaClass, SystemClock.elapsedRealtime())
+                if (!stopped.get() && gate.shouldLog)
+                    DiagnosticLog.warn(
+                        this,
+                        "shell_serving_cells_unavailable",
+                        getString(R.string.power_saving),
+                        mapOf("suppressedSinceLastEntry" to gate.suppressedSinceLastEntry),
+                        error,
+                    )
+                return
+            }
+        if (stopped.get() || stopAfterRestore || onWifi || !powerManager.isInteractive) return
+        val config = prefs.load()
+        if (!config.shouldWatchMobility()) return
+        val now = SystemClock.elapsedRealtime()
+        var detected = false
+        synchronized(shellCellHistory) {
+            // 問い合わせ中に SIM 構成が変わった場合、削除した履歴を古い応答で復活させない。
+            if (activeSubIds !== lastActiveSubIds) return
+            for ((subId, key) in cells) {
+                val count = shellCellHistory.record(subId, key, now)
+                if (count >= config.powerSavingMobilityThreshold) detected = true
+            }
+        }
+        if (detected) requestPowerSaving()
+    }
+
     private fun requestRadioRefresh(lines: List<SimLine>, force: Boolean, intervalMs: Long) {
         if (!sims.canReadRadioDetails()) return
         val now = SystemClock.elapsedRealtime()
@@ -2656,8 +2709,7 @@ class MonitorService : Service() {
                 val config = prefs.load()
                 var detected = false
                 radios.forEach { (id, radio) ->
-                    val count =
-                        servingCellChangeHistory.record(id, radio.servingTopologyKey(), logNow)
+                    val count = servingCellChangeHistory.record(id, radio, logNow)
                     if (count >= config.powerSavingMobilityThreshold) detected = true
                 }
                 if (config.powerSavingEnabled && detected) requestPowerSaving()
@@ -2691,7 +2743,7 @@ class MonitorService : Service() {
                             "name" to refreshedLines[subId]?.title,
                             "durationMs" to (logNow - started),
                             "topologyChanged" to topologyChanged,
-                            "servingCellChanges2m" to recentServingCellChanges(subId, logNow),
+                            "servingCellChanges2m" to maxServingCellChanges(subId, logNow),
                             "radioDetails" to radio.logValue(),
                             "suppressedSinceLastEntry" to decision.suppressedSinceLastEntry,
                         ) + radioLogFields("radio", radio),
@@ -2751,30 +2803,11 @@ class MonitorService : Service() {
                 .joinToString(";")
         }
 
-    private fun RadioMetrics.servingTopologyKey(): String {
-        val primaryCells = cells.filter { it.connection == "Primary" }
-        if (primaryCells.isEmpty()) return "$technology;$bandLabel;$cellId;$areaCode;$pci"
-        return primaryCells.joinToString("|") { cell ->
-            listOf(
-                    cell.technology,
-                    cell.band.joinToString(",") { "${it.key}=${it.value}" },
-                    cell.identity.joinToString(",") { "${it.key}=${it.value}" },
-                )
-                .joinToString(";")
-        }
-    }
-
-    // 30秒間隔の定期取得の合間も、既存の電話サービス通知で取得できた接続セルを数える。
+    // 定期取得の合間も、既存の電話サービス通知で取得できた接続セルを数える。
     @Suppress("DEPRECATION")
     private fun recordRegistrationChange(subId: Int, state: ServiceState) {
         val config = prefs.load()
-        if (
-            !config.powerSavingEnabled ||
-                onWifi ||
-                !powerManager.isInteractive ||
-                !(config.powerSavingOnHighMobility || config.powerSavingReduceProbes)
-        )
-            return
+        if (!config.shouldWatchMobility() || onWifi || !powerManager.isInteractive) return
         val cell =
             state.networkRegistrationInfoList
                 .firstOrNull {
@@ -2797,6 +2830,17 @@ class MonitorService : Service() {
 
     private fun recentServingCellChanges(subId: Int, now: Long): Int =
         servingCellChangeHistory.recent(subId, now)?.count ?: 0
+
+    private fun cellChanges(subId: Int, now: Long): List<CellChanges> =
+        listOfNotNull(
+            servingCellChangeHistory.recent(subId, now),
+            registrationHistory.recent(subId, now),
+            shellCellHistory.recent(subId, now),
+        )
+
+    // 品質スコアは従来どおり無線測定の履歴で算出し、診断には省電力判定で使う全観測元を反映する。
+    private fun maxServingCellChanges(subId: Int, now: Long): Int =
+        cellChanges(subId, now).maxOfOrNull { it.count } ?: 0
 
     private fun requestDataUsageRefresh(
         lines: List<SimLine>,
@@ -2973,6 +3017,7 @@ class MonitorService : Service() {
         private const val ALTERNATE_REQUEST_TIMEOUT_MS = 2_500L
         private const val ALTERNATE_CACHE_MS = 30_000L
         private const val USAGE_CACHE_MS = 15L * 60_000L
+        private const val SHELL_CELL_REFRESH_INTERVAL_MS = 15_000L
         private const val COMPARISON_REASON_QUALITY_RECOVERY = "quality_recovery"
         private const val COMPARISON_REASON_QUOTA_BALANCE = "quota_balance"
         private const val DESTROY_WAIT_MS = 1_500L

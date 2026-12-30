@@ -56,6 +56,26 @@ class MonitorTimingTest {
     }
 
     @Test
+    fun mobilityMonitoringBoundsOnlyPowerSavingChecksAwayFromWifi() {
+        fun delay(interval: Long, enabled: Boolean = false, wifiStable: Boolean = false) =
+            MonitorTiming.nextDelayMs(
+                configuredIntervalMs = interval,
+                enabled = enabled,
+                badSamples = 0,
+                requiredBadSamples = 3,
+                wifiRestoreOnly = !enabled,
+                wifiStable = wifiStable,
+                watchMobility = true,
+            )
+
+        assertEquals(15_000L, delay(15_000L))
+        assertEquals(20_000L, delay(30_000L))
+        assertEquals(20_000L, delay(120_000L))
+        assertEquals(300_000L, delay(120_000L, wifiStable = true))
+        assertEquals(120_000L, delay(120_000L, enabled = true))
+    }
+
+    @Test
     fun wifiRestoreOnlyModeUsesCalmPollingInterval() {
         assertEquals(
             120_000,

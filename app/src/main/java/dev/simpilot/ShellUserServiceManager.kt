@@ -18,8 +18,8 @@ object ShellUserServiceManager {
                 ComponentName(BuildConfig.APPLICATION_ID, ShellUserService::class.java.name),
             )
             .processNameSuffix("sim_shell")
-            .tag("sim-pilot-shell-v8")
-            .version(8)
+            .tag("sim-pilot-shell-v10")
+            .version(10)
             .daemon(false)
             .debuggable(BuildConfig.DEBUG)
     }

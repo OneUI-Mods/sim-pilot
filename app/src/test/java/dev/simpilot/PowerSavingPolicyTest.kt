@@ -12,6 +12,83 @@ class PowerSavingPolicyTest {
     private val policy = PowerSavingPolicy()
     private val idle = PowerSavingInput(config, now = 120_000)
 
+    private fun radio(cellId: Long?) =
+        RadioMetrics(
+            technology = "4G",
+            primaryConnected = true,
+            servingCellCount = 1,
+            neighboringCellCount = 0,
+            secondaryCellCount = 0,
+            cellId = cellId,
+            observedAtElapsed = 0L,
+        )
+
+    @Test
+    fun maskedRadioDoesNotReplaceLastVisibleCellOrCreateChanges() {
+        val history = ServingCellChangeHistory()
+        val masked = radio(null)
+        val maskedPrimary =
+            masked.copy(
+                technology = "5G NSA",
+                bandNumber = 3,
+                cells = listOf(RadioCellObservation("LTE", "Primary")),
+            )
+        assertEquals(0, history.record(4, masked, 0L))
+        assertEquals(0, history.record(4, radio(15), 10_000L))
+        assertEquals(0, history.record(4, maskedPrimary, 20_000L))
+        assertEquals(0, history.record(4, masked, 30_000L))
+        assertEquals(0, history.record(4, radio(15), 40_000L))
+        assertEquals(null, history.recent(4, 40_000L))
+        assertEquals(0, history.record(4, maskedPrimary, 50_000L))
+        assertEquals(1, history.record(4, radio(16), 60_000L))
+        assertEquals(0, history.record(4, masked, 70_000L))
+        assertEquals(CellChanges(1, 60_000L), history.recent(4, 70_000L))
+    }
+
+    @Test
+    fun shellContinuesThroughMaskedRadioWithoutAddingOverlappingChanges() {
+        val servingCellChangeHistory = ServingCellChangeHistory()
+        val shellCellHistory = ServingCellChangeHistory()
+        fun decision(now: Long) =
+            policy.evaluate(
+                idle.copy(
+                    now = now,
+                    cellChanges =
+                        listOfNotNull(
+                            servingCellChangeHistory.recent(4, now),
+                            shellCellHistory.recent(4, now),
+                        ),
+                ),
+            )
+        for (i in 0..2) {
+            val now = i * 15_000L
+            servingCellChangeHistory.record(4, radio(i.toLong()), now)
+            shellCellHistory.record(4, "LTE:$i:11:22", now)
+            assertFalse(decision(now).highMobilityActive)
+        }
+        servingCellChangeHistory.record(4, radio(null), 45_000L)
+        assertEquals(2, servingCellChangeHistory.recent(4, 45_000L)?.count)
+        assertEquals(3, shellCellHistory.record(4, "NR:4294967296:15:33", 45_000L))
+        assertEquals(PowerSavingReason.HIGH_MOBILITY, decision(45_000L).primaryReason)
+        assertEquals(0, shellCellHistory.record(4, "NR:4294967296:15:33", 60_000L))
+        assertTrue(decision(60_000L).restrict5g)
+        assertFalse(decision(225_000L).restrict5g)
+        shellCellHistory.retain(setOf(5))
+        assertEquals(0, shellCellHistory.record(4, "GSM:1:2", 230_000L))
+    }
+
+    @Test
+    fun mobilityObservationRequiresPowerSavingAndAnEnabledConsumer() {
+        assertTrue(config.shouldWatchMobility())
+        assertFalse(config.copy(powerSavingEnabled = false, enabled = true).shouldWatchMobility())
+        val probesOnly = config.copy(powerSavingOnHighMobility = false)
+        assertFalse(probesOnly.shouldWatchMobility())
+        assertTrue(probesOnly.copy(enabled = true).shouldWatchMobility())
+        assertFalse(
+            probesOnly.copy(enabled = true, powerSavingReduceProbes = false).shouldWatchMobility(),
+        )
+    }
+
     @Test
     fun disabledByDefaultAndWorksWithoutAutomaticSimSwitching() {
         val defaults = MonitorConfig()

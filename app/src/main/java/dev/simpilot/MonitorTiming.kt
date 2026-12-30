@@ -16,6 +16,7 @@ internal object MonitorTiming {
     const val SPEED_CACHE_MS = 15_000L
     const val HEALTHY_RADIO_SPEED_COOLDOWN_MS = 5L * 60_000L
     private const val DEGRADED_RECHECK_MS = 3_000L
+    private const val MOBILITY_RECHECK_MS = 20_000L
     private const val MIN_BAD_SAMPLE_GAP_MS = 2_500L
     private const val QUOTA_COMPARISON_SETTLE_MS = 7_000L
     private const val QUALITY_RECOVERY_SETTLE_MS = 12_000L
@@ -115,8 +116,10 @@ internal object MonitorTiming {
         requiredBadSamples: Int,
         wifiRestoreOnly: Boolean = false,
         wifiStable: Boolean = false,
+        watchMobility: Boolean = false,
     ): Long {
         if (wifiStable) return maxOf(configuredIntervalMs, WIFI_STABLE_IDLE_INTERVAL_MS)
+        if (!enabled && watchMobility) return minOf(configuredIntervalMs, MOBILITY_RECHECK_MS)
         if (!enabled && wifiRestoreOnly) {
             return maxOf(configuredIntervalMs, WIFI_RESTORE_IDLE_INTERVAL_MS)
         }
