@@ -17,7 +17,8 @@ In **Settings**, **Start automatically after device boot** is on by default. If 
 - Switching is suppressed during calls. Safeguards include consecutive checks, cooldowns, hysteresis, ping-pong suppression, per-candidate backoff, and a temporary hold after manual switches.
 - SIM Pilot checks connection quality before a temporary switch so a signal dip alone won't trigger it. If Android is slow to report network validation, SIM Pilot runs bounded connectivity probes directly to avoid DNS stalls.
 - When enough data is available, speed tests prioritize steady-state throughput, excluding initial connection overhead.
-- Battery and data optimizations: monitoring pauses while the screen is off, unnecessary wakeups are avoided when automatic switching is off (Wi-Fi restore only), mobile-radio probe storms during transit (e.g., on trains) are curbed, stable Wi-Fi connections back off to a 5-minute interval while suppressing cellular triggers, and enabled features resume after device boot or app updates.
+- **Power Saving Mode (5G Auto-style automatic 4G control)**: Uses Android's `ALLOWED_NETWORK_TYPES_REASON_POWER` via Shizuku / Sui to temporarily exclude 5G NR on Wi-Fi, when the screen is off (15s grace delay), during high-speed transit (serving-cell handover detection with a 3-minute hold), or on low battery (≤20%, clears at ≥25% or while charging) without overwriting your preferred network type (`REASON_USER`), with target SIM selection, active-call protection, and guaranteed automatic restoration.
+- Battery and data optimizations: monitoring pauses while the screen is off, unnecessary wakeups are avoided when automatic switching is off (Wi-Fi restore only), periodic speed tests, alternate-SIM checks, and radio refreshes are throttled in Power Saving Mode and high-speed transit, stable Wi-Fi connections back off to a 5-minute interval while suppressing cellular triggers, and enabled features resume after device boot or app updates.
 - View and export diagnostic logs stored on the device.
 - The **Home**, **Radio**, and **Settings** screens use Jetpack Compose and Material 3. In **Settings**, **Material You** is on by default and matches the theme to your wallpaper using Dynamic Color. Turn it off to restore the standard blue theme.
 - Open **Settings** → **Licenses** for a single full-screen list covering SIM Pilot and its open-source libraries. Search by name, license, or ID, then open an entry to read the full license text or copy it to the clipboard.
@@ -27,7 +28,7 @@ In **Settings**, **Start automatically after device boot** is on by default. If 
 
 You need an `arm64-v8a` DSDV device running Android 12 (API 31) or later and either Shizuku or Shizuku Plus. Android 16 and One UI 7/8/9 are supported, and features are enabled only when a compatible switching method is detected on the device.
 
-The stable release `v1.11.12` targets API 37. To keep the APK small, the release build shrinks code with R8, removes unused resources, and packages only the 10 supported locales (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`).
+The stable release `v1.12.0` targets API 37. To keep the APK small, the release build shrinks code with R8, removes unused resources, and packages only the 10 supported locales (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`).
 
 1. Install the APK from [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest).
 2. Start Shizuku and authorize SIM Pilot.

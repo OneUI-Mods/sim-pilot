@@ -17,7 +17,8 @@
 - Arama sırasında geçişin bastırılması; ardışık kontroller, bekleme süresi (cooldown), histerezis, pinpon önleme, aday başına geri çekilme (backoff) ve elle geçiş sonrasında geçici tutma gibi koruma mekanizmaları.
 - Geçici bir geçişten önce gerçek bağlantı kalitesini doğrular; böylece yalnızca sinyal çubuğunun düşmesi gereksiz geçişi tetiklemez. İşletim sisteminin ağ doğrulama sonucu geç güncellenirse SIM Pilot takılmayan sınırlı yoklamalarla bağlantıyı doğrudan test eder.
 - Hız ölçümlerinde yeterli veri toplandığında, ilk bağlantı gecikmesi hariç tutularak kararlı aktarım aşamasındaki hız önceliklendirilir.
-- Pil ve veri optimizasyonu: ekran kapalıyken izlemenin duraklatılması, otomatik geçiş kapalıyken (yalnızca Wi-Fi geri yükleme modunda) gereksiz uyanmaların önlenmesi, yolculuk sırasında (ör. trenlerde) ardışık yoklamaların yol açtığı pil ve veri tüketiminin sınırlandırılması, kararlı Wi-Fi bağlantısında 5 dakikalık aralığa geçilip hücresel tetikleyicilerin bastırılması ve cihaz yeniden başlatıldıktan veya uygulama güncellendikten sonra otomatik devam.
+- **Güç Tasarrufu Modu (5G Otomatik benzeri akıllı 4G denetimi)**: Shizuku / Sui üzerinden yalnızca Android’in `ALLOWED_NETWORK_TYPES_REASON_POWER` ayarını kullanarak kullanıcının tercih ettiği ağ türünü (`REASON_USER`) bozmadan Wi-Fi bağlıyken, ekran kapalıyken (15 sn gecikme), hızlı yolculukta (hücre değişim sıklığı algılama ve 3 dk koruma) ve düşük pilde (≤%20; ≥%25 veya şarjda kalkar) 5G NR’ı otomatik olarak sınırlar ve geri yükler; hedef SIM seçimi, arama sırasında koruma ve garantili otomatik geri yükleme sunar.
+- Pil ve veri optimizasyonu: ekran kapalıyken izlemenin duraklatılması, otomatik geçiş kapalıyken (yalnızca Wi-Fi geri yükleme modunda) gereksiz uyanmaların önlenmesi, Güç Tasarrufu Modu ve hızlı yolculuk sırasında düzenli hız testleri, yedek SIM kontrolleri ve radyo taramalarının seyrekleştirilmesi, kararlı Wi-Fi bağlantısında 5 dakikalık aralığa geçilip hücresel tetikleyicilerin bastırılması ve cihaz yeniden başlatıldıktan veya uygulama güncellendikten sonra otomatik devam.
 - Cihazda yerel olarak saklanan tanılama günlüklerini görüntüleme ve dışa aktarma.
 - **Ana sayfa**, **Radyo** ve **Ayarlar** ekranları Jetpack Compose ve Material 3 ile geliştirilmiştir. **Ayarlar** içindeki **Material You** (varsayılan olarak açık), Dynamic Color ile tema renklerini duvar kağıdınıza uyarlar; kapatıldığında standart mavi temaya dönülür.
 - **Ayarlar** → **Lisanslar** üzerinden SIM Pilot’ı ve tüm açık kaynak kütüphaneleri tek bir tam ekran listede görüntüleyebilirsiniz. Ad, lisans veya kimliğe göre arama yapabilir; bir öğeyi açarak tam lisans metnini okuyabilir veya panoya kopyalayabilirsiniz.
@@ -27,7 +28,7 @@
 
 Android 12 (API 31) veya üzerini çalıştıran `arm64-v8a` destekli bir DSDV cihaz ile Shizuku veya Shizuku Plus gereklidir. Android 16 ve One UI 7/8/9 desteklenir; yalnızca cihazda uyumlu geçiş yöntemi algılanan özellikler etkinleştirilir.
 
-Kararlı `v1.11.12` sürümü API 37 hedef SDK’sını kullanır. Yayın APK’sını küçük tutmak için R8 ile kod küçültme ve kullanılmayan kaynakların kaldırılması uygulanır ve yalnızca desteklenen 10 yerel ayar (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`) paketlenir.
+Kararlı `v1.12.0` sürümü API 37 hedef SDK’sını kullanır. Yayın APK’sını küçük tutmak için R8 ile kod küçültme ve kullanılmayan kaynakların kaldırılması uygulanır ve yalnızca desteklenen 10 yerel ayar (`en`, `ja`, `ko`, `zh-CN`, `zh-TW`, `ru`, `pt-BR`, `id`, `tr`, `es`) paketlenir.
 
 1. APK’yı [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) veya [GitHub Releases](https://github.com/OneUI-Mods/sim-pilot/releases/latest) üzerinden yükleyin.
 2. Shizuku’yu başlatın ve SIM Pilot’a erişim izni verin.
