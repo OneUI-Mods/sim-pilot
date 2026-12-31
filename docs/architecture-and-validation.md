@@ -67,11 +67,13 @@ adb -s DEVICE_SERIAL exec-out content read \
 - 柔軟プラン: 開始日・終了日・容量が異なる複数のデータトッピング。povoの24時間・30日・365日などを併存できます。
 - 手動残量: 事業者アプリの残量を優先。自動集計との差や複数トッピングの消費順が不明な場合に使います。
 
-SIM別実績はShizukuのshell権限からAndroidのネットワーク統計を読みます。Galaxy S26 Ultraでは公開APIで加入者別取得が拒否されるため、`dumpsys netstats` の`subId`別・1時間バケットを端末内で集計するフォールバックを使います。加入者識別子は一時的なAPI照会以外に使わず、保存・画面表示・ログ出力をしません。統計にはOS側の集計遅延があり、プラン残量の正確性は事業者アプリが優先です。
+SIM別実績はShizukuのshell権限からAndroidのネットワーク統計を読みます。公開APIで加入者別の統計を取得できない場合は、`dumpsys netstats` の`subId`別・1時間バケットを端末内で集計します。加入者識別子は一時的なAPI照会以外に使わず、保存・画面表示・ログ出力をしません。統計にはOS側の集計遅延があり、プラン残量の正確性は事業者アプリが優先です。
 
 残容量は通信品質が同等の場合のタイブレークです。圏外・疎通不能からの復旧が常に最優先で、現在回線が良好な状態で15分以上安定し、候補回線の電波も十分な場合のみ、残量率が15ポイント以上かつ500MB以上多いSIMを比較対象にします。
 
-## 実機で確認した切替経路
+## 既定SIMの切替経路
+
+全端末でデータ・通話・メッセージごとに `ISub$Stub` の `TRANSACTION_*` を読み、番号を取得できなければ `getDefaultTransactionName` で逆引きします。両方で解決できなかった役割に限り、Samsung製かつSDK 36以上の端末では下表の番号を使います。機種名やSoCは判定に使いません。それ以外の端末では、実行時に解決できた役割だけを有効にします。
 
 | 対象 | ISub transaction | 検証先 |
 |---|---:|---|
@@ -79,4 +81,4 @@ SIM別実績はShizukuのshell権限からAndroidのネットワーク統計を�
 | 通話 | 34 | Telecom `defaultOutgoing` / `multi_sim_voice_call` |
 | メッセージ | 37 | `defaultSmsSubId` / `multi_sim_sms` |
 
-`settings put global multi_sim_data_call` だけでは表示値しか変わらず、実データ回線は切り替わりません。このため本アプリは設定値の直接書換えではなく、Samsung端末上のSubscription Binderをshell権限で呼び、変更後の値も検証します。
+`settings put global multi_sim_data_call` だけでは表示値しか変わらず、実データ回線は切り替わりません。このため本アプリは端末のSubscription Binderをshell権限で呼び、変更後の値も検証します。

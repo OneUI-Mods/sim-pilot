@@ -252,40 +252,29 @@ class ShellUserService : IShellService.Stub {
             ?: throw MissingUsageSummary()
     }
 
-    private fun resolution(): BackendResolution {
-        val runtime =
-            SwitchBackendResolver.roles
-                .mapNotNull { (role, method) ->
-                    dynamicTransaction(method)?.let { role to it }
-                }
-                .toMap()
-        return SwitchBackendResolver.resolve(isPrimarySamsung(), runtime)
-    }
+    private fun resolution(): BackendResolution =
+        SwitchBackendResolver.resolve(
+            manufacturer = Build.MANUFACTURER,
+            sdkInt = Build.VERSION.SDK_INT,
+            transactionFromField = ::transactionFromField,
+            transactionFromName = ::transactionFromName,
+        )
 
     @Suppress("DEPRECATION")
-    private fun dynamicTransaction(methodName: String): Int? {
-        val code = runCatching {
-            SystemServiceHelper.getTransactionCode(ISUB_STUB, methodName)
-        }
-            .getOrNull()
-        if (code != null && code > 0) return code
-
-        // TRANSACTION_* フィールドを読めない場合は、AIDLが生成したメソッド名から逆引きする。
-        return runCatching {
-            val transactionName =
-                Class.forName(ISUB_STUB)
-                    .getMethod("getDefaultTransactionName", Int::class.javaPrimitiveType)
-            (IBinder.FIRST_CALL_TRANSACTION..MAX_TRANSACTION_SCAN).firstOrNull { candidate ->
-                transactionName.invoke(null, candidate) == methodName
-            }
-        }
-            .getOrNull()
+    private fun transactionFromField(methodName: String): Int? = runCatching {
+        SystemServiceHelper.getTransactionCode(ISUB_STUB, methodName)
     }
+        .getOrNull()
 
-    private fun isPrimarySamsung(): Boolean =
-        Build.MANUFACTURER.equals("samsung", ignoreCase = true) &&
-            Build.MODEL.equals("SM-S948Q", ignoreCase = true) &&
-            Build.VERSION.SDK_INT == 36
+    private fun transactionFromName(methodName: String): Int? = runCatching {
+        val transactionName =
+            Class.forName(ISUB_STUB)
+                .getMethod("getDefaultTransactionName", Int::class.javaPrimitiveType)
+        (IBinder.FIRST_CALL_TRANSACTION..MAX_TRANSACTION_SCAN).firstOrNull { candidate ->
+            transactionName.invoke(null, candidate) == methodName
+        }
+    }
+        .getOrNull()
 
     private fun runCommand(vararg command: String): String {
         return runCatching { "OK:${runRawCommand(*command)}" }
@@ -426,7 +415,7 @@ private fun BackendResolution.toJson(): JSONObject =
         put("manufacturer", Build.MANUFACTURER)
         put("model", Build.MODEL)
         put("sdk", Build.VERSION.SDK_INT)
-        put("primaryDevice", primaryDevice)
+        put("samsungFallbackEligible", samsungFallbackEligible)
         put("transactions", JSONObject(transactions))
         put("runtimeTransactions", JSONObject(runtimeTransactions))
     }
