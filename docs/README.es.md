@@ -55,3 +55,9 @@ Consulta la [guía para desarrolladores (en japonés)](development.md) para ver 
 SIM Pilot es **All rights reserved** (todos los derechos reservados), tal como se indica en [LICENSE](../LICENSE). Que el repositorio sea público no otorga permiso de redistribución. Consulta [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) para conocer los componentes de terceros.
 
 [Catálogo de aplicaciones de OneUI Mods](https://github.com/OneUI-Mods)
+
+## Apoya el desarrollo
+
+Si este proyecto te resulta útil, puedes apoyar mi trabajo a través de [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoya el desarrollo](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

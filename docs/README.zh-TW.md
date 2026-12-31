@@ -55,3 +55,9 @@
 如 [LICENSE](../LICENSE) 所述，SIM Pilot 本體為 **All rights reserved**（保留所有權利）。公開程式碼庫並不代表授權重新散布。第三方元件請參閱 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 [OneUI Mods 應用程式目錄](https://github.com/OneUI-Mods)
+
+## 支持開發
+
+如果這個專案對你有幫助，歡迎透過 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的開發工作。
+
+[![支持開發](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

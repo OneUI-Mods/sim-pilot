@@ -55,3 +55,9 @@ Android 12（API 31）以降を搭載した `arm64-v8a` 対応のDSDV端末と�
 SIM Pilot本体は[LICENSE](LICENSE)に記載のとおり **All rights reserved** です。リポジトリの公開は再配布の許諾を意味しません。第三者コンポーネントは[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)を参照してください。
 
 [OneUI Modsのアプリ一覧](https://github.com/OneUI-Mods)
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

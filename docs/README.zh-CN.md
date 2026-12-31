@@ -55,3 +55,9 @@
 如 [LICENSE](../LICENSE) 所述，SIM Pilot 本体保留所有权利（**All rights reserved**）。仓库公开并不代表授予再分发许可。第三方组件许可请参阅 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 [OneUI Mods 应用列表](https://github.com/OneUI-Mods)
+
+## 支持开发
+
+如果这个项目对你有帮助，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的开发工作。
+
+[![支持开发](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

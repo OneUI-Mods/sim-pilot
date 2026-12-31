@@ -55,3 +55,9 @@
 Само приложение SIM Pilot распространяется на условиях **All rights reserved**, как указано в [LICENSE](../LICENSE). Открытый репозиторий не предоставляет права на повторное распространение. Сведения о сторонних компонентах приведены в [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 [Каталог приложений OneUI Mods](https://github.com/OneUI-Mods)
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

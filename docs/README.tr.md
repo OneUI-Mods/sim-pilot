@@ -55,3 +55,9 @@ Derleme adımları, iç mimari ve doğrulama yöntemleri için [geliştirici kı
 SIM Pilot’ın kendisi [LICENSE](../LICENSE) dosyasında belirtildiği üzere **All rights reserved** (tüm hakları saklıdır) kapsamındadır. Deponun herkese açık olması yeniden dağıtım izni vermez. Üçüncü taraf bileşenler için [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) dosyasına bakın.
 
 [OneUI Mods uygulama kataloğu](https://github.com/OneUI-Mods)
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

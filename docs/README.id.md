@@ -55,3 +55,9 @@ Lihat [panduan pengembang (bahasa Jepang)](development.md) untuk petunjuk build,
 SIM Pilot sendiri berstatus **All rights reserved** sebagaimana tercantum pada [LICENSE](../LICENSE). Ketersediaan repositori publik tidak memberikan izin redistribusi. Untuk komponen pihak ketiga, lihat [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 [Daftar aplikasi OneUI Mods](https://github.com/OneUI-Mods)
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -55,3 +55,9 @@ Android 12(API 31) 이상이 탑재된 `arm64-v8a` 지원 DSDV 기기와 Shizuku
 SIM Pilot 본체는 [LICENSE](../LICENSE)에 명시된 대로 **All rights reserved**입니다. 저장소가 공개되어 있더라도 재배포 권한을 부여하는 것은 아닙니다. 서드파티 구성 요소는 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)를 참고하세요.
 
 [OneUI Mods 앱 목록](https://github.com/OneUI-Mods)
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
